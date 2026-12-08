@@ -1,0 +1,39 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!1045 &1
+EditorBuildSettings:
+  m_ObjectHideFlags: 0
+  serializedVersion: 2
+  m_Scenes:
+  - enabled: 1
+    path: Assets/Graffiti/Scenes/Graffiti_V01.unity
+    guid: 5ab5437ced493e6448b584f0fd599342
+  - enabled: 1
+    path: Assets/Graffiti/Scenes/Graffiti_3D_V01.unity
+    guid: f6324ffb049bf21408842ecb12786154
+  - enabled: 1
+    path: Assets/Scenes/SampleScene.unity
+    guid: 99c9720ab356a0642a771bea13969a05
+  - enabled: 1
+    path: Assets/Graffiti/Scenes/Graffiti_V02.unity
+    guid: 9444b379a07060349b4e03ddccb6a354
+  - enabled: 1
+    path: Assets/Graffiti/Scenes/PSMove_Diagnostics_V02.unity
+    guid: cf88e9fe12fd3974f8401ff6e65b92c7
+  - enabled: 1
+    path: Assets/Graffiti/Scenes/Graffiti_V03.unity
+    guid: 3ad7ecce31beb7a45b31247a53b1213a
+  - enabled: 1
+    path: Assets/Graffiti/Scenes/Graffiti_3D_V03.unity
+    guid: f9d36ec813b374d4d8e0d5f62d57023c
+  - enabled: 1
+    path: Assets/Graffiti/Scenes/PSMove_6DoF_Diagnostics_V03.unity
+    guid: 7be7ff75f1dde334d80900fccda98825
+  - enabled: 1
+    path: Assets/Graffiti/Scenes/Graffiti_V04.unity
+    guid: cc66e03ad90a7b14cb6419c3b53c99ed
+  - enabled: 1
+    path: Assets/Graffiti/Scenes/Calibration_Diagnostics_V04.unity
+    guid: c42671ffc7f1f9e4cad77bdb0b6bef56
+  m_configObjects:
+    com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}

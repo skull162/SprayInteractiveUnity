@@ -1,0 +1,44 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 758a6596c462ae748a48c8215129bdcf, type: 3}
+  m_Name: 04_SoftMist
+  m_EditorClassIdentifier: Graffiti.Runtime::Graffiti.SprayBrushPreset
+  displayName: Soft Mist
+  description: Wide aerosol distribution, low core density, fine droplets and soft coverage.
+  sprayDistance: 0.45
+  settings:
+    brushSize: 0.12
+    opacity: 0.75
+    intensity: 1.1
+    flowRate: 0.7
+    hardness: 0.1
+    coreDensity: 0.45
+    aerosolSpread: 1.6
+    noiseStrength: 0.5
+    dropletDensity: 1.6
+    dropletSize: 0.5
+    oversprayIntensity: 1.8
+    oversprayRadius: 3.2
+    wetness: 0.5
+    viscosity: 1.5
+    enableDrips: 1
+    dripThreshold: 3
+    dripSpeed: 0.12
+    dryingSpeed: 0.15
+    gravityStrength: 1
+    maxDripLifetime: 4
+    dripWidth: 0.01
+    dripVariation: 0.5
+    surfaceGloss: 0.6
+    emission: 0.05
+    particles: 1
+    hueCycle: 0

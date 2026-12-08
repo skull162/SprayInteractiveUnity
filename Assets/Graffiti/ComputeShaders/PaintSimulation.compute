@@ -1,0 +1,495 @@
+// Graffiti V0.1 — GPU paint simulation.
+//
+// Buffers (per paintable surface, UV space):
+//   Paint  (ARGBHalf)  rgb = pigment colour (straight), a = coverage
+//   State  (ARGBHalf)  r = paint volume / thickness, g = wetness 0..1,
+//                      b = drip travel age (s),        a = drip-trail flag
+// Baked surface maps (rasterised once in UV space by GraffitiSurfaceBake.shader):
+//   PosMap    (ARGBFloat) xyz = object-space position, w = 0 empty, 0.5..1 covered (w also = drip speed variation)
+//   NormalMap (ARGB32)    xyz = object-space normal * 0.5 + 0.5, w = drip lane strength (0 = no lane)
+//   FlowMap   (ARGBHalf)  xy = gravity direction in texel space (length = slope), z = texel world size (m), w = UV island id
+//
+// StampKernel   : localized aerosol deposition (core + aerosol falloff + micro droplets + overspray), dispatched only over tiles touched by the brush.
+// SimulateKernel: full-texture ping-pong step for wet paint drying and gravity-driven drips.
+// MeltKernel    : clear transition. Semi-Lagrangian (gather) advection of the real paint + state down the baked
+//                 gravity flow map, with region / thickness dependent speed, viscous trails, droplet break-up and
+//                 drainage. Ping-pong (reads *In, writes *Out); runs only while the transition is active.
+
+#pragma kernel StampKernel
+#pragma kernel SimulateKernel
+#pragma kernel MeltKernel
+
+#include "../Shaders/GraffitiCommon.hlsl"
+
+struct Stamp
+{
+    float3 position;   // object space
+    float  radius;     // object space
+    float3 axis;       // object space spray direction (unit)
+    float  amount;     // emitted seconds of spray carried by this stamp
+    float4 color;      // rgb pigment * intensity, a = opacity
+    float  seed;
+    float  density;    // distance-dependent density multiplier
+    float  overspray;  // distance-dependent overspray multiplier
+    float  coreFrac;   // core radius as fraction of radius
+    float  dropletCount;
+    float  dropletSize; // object space
+    float  wetness;
+    float  spread;      // aerosol spread (fraction of radius)
+    float  reachScale;  // 1 = perpendicular stamp; >1 widens culling for oblique (elongated) footprints
+    float  depthScale;  // along-axis depth tolerance multiplier for oblique stamps (0/1 = V0.1)
+    float2 reserved;
+};
+
+RWTexture2D<float4> _Paint;
+RWTexture2D<float4> _State;
+Texture2D<float4> _PaintIn;
+Texture2D<float4> _StateIn;
+RWTexture2D<float4> _PaintOut;
+RWTexture2D<float4> _StateOut;
+
+Texture2D<float4> _PosMap;
+Texture2D<float4> _NormalMap;
+Texture2D<float4> _FlowMap;
+
+StructuredBuffer<Stamp> _Stamps;
+StructuredBuffer<uint> _Tiles;
+
+uint _StampCount;
+uint _Resolution;
+uint _TileSize;
+uint _TilesPerRow;
+uint _BlocksPerTileRow;
+
+float _WorldScale;
+float _FlowRate;
+float _Hardness;
+float _CoreDensity;
+float _AerosolDensity;
+float _NoiseStrength;
+float _NoiseScale;
+float _Grain;
+float _DropletOpacity;
+float _OversprayRadius;
+float _VolumeGain;
+float _WetGain;
+float _MaxVolume;
+
+float _Dt;
+float _DryRate;
+float _DripThreshold;
+float _Residue;
+float _DripSpeed;
+float _Viscosity;
+float _Lifetime;
+float _EnableDrips;
+float _Variation;
+float _Gravity;
+
+// ---------------------------------------------------------------------------------------------
+// Stamping
+// ---------------------------------------------------------------------------------------------
+
+[numthreads(8, 8, 1)]
+void StampKernel(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
+{
+    uint tile = _Tiles[gid.x];
+    uint2 tileXY = uint2(tile % _TilesPerRow, tile / _TilesPerRow);
+    uint2 blockXY = uint2(gid.y % _BlocksPerTileRow, gid.y / _BlocksPerTileRow);
+    uint2 px = tileXY * _TileSize + blockXY * 8 + gtid.xy;
+    if (px.x >= _Resolution || px.y >= _Resolution)
+        return;
+
+    float4 pos = _PosMap[px];
+    if (pos.w < 0.25)
+        return;
+
+    float3 n = normalize(_NormalMap[px].xyz * 2.0 - 1.0);
+    float texel = max(_FlowMap[px].z / max(_WorldScale, 1e-5), 1e-5);
+
+    float4 paint = _Paint[px];
+    float4 state = _State[px];
+    bool touched = false;
+
+    for (uint i = 0; i < _StampCount; i++)
+    {
+        Stamp s = _Stamps[i];
+        float3 d = pos.xyz - s.position;
+        float reachScale = max(s.reachScale, 1.0);
+        float reach = s.radius * max(_OversprayRadius, 2.6 * s.spread) * reachScale;
+        if (dot(d, d) > reach * reach * 1.44)
+            continue;
+
+        float facing = dot(n, -s.axis);
+        if (facing < 0.03)
+            continue;
+
+        float along = dot(d, s.axis);
+        if (abs(along) > max(s.radius * 1.5, 0.04 / max(_WorldScale, 1e-5)) * max(reachScale, s.depthScale))
+            continue;
+
+        float3 refUp = abs(s.axis.y) < 0.95 ? float3(0, 1, 0) : float3(1, 0, 0);
+        float3 bu = normalize(cross(refUp, s.axis));
+        float3 bv = cross(s.axis, bu);
+        float2 q = float2(dot(d, bu), dot(d, bv));
+        float r = length(q) / s.radius;
+        uint seed = (uint)s.seed;
+
+        // --- Layer A: dense core with an irregular, surface-anchored boundary -------------------
+        float edgeNoise = GraffitiFbm(pos.xyz * (_NoiseScale / s.radius));
+        float ang = atan2(q.y, q.x);
+        float wobble = sin(ang * 3.0 + s.seed * 2.399) * 0.5 + sin(ang * 7.0 + s.seed * 0.731) * 0.3;
+        float rc = s.coreFrac * (1.0 + _NoiseStrength * ((edgeNoise - 0.5) * 1.3 + wobble * 0.12));
+        float core = 1.0 - smoothstep(rc * _Hardness, rc, r);
+
+        // --- Layer B: aerosol falloff, noisy and grainy rather than a smooth gaussian ----------
+        float fogNoise = GraffitiValueNoise(pos.xyz * (_NoiseScale * 2.7 / s.radius) + 17.3);
+        float aero = exp(-r * r / (s.spread * s.spread) * 2.2) * saturate(1.0 + _NoiseStrength * (fogNoise - 0.5) * 1.6);
+        // Mostly static per-texel grain: the same pores keep catching mist, so accumulated
+        // aerosol stays speckled instead of averaging out into a smooth airbrush gradient.
+        float grainRand = GraffitiHash01(px >> 1, 0x2C1B3C6Du) * 0.45 + GraffitiHash01(px, 0x7F4A7C15u) * 0.3 + GraffitiHash01(px, seed) * 0.25;
+        float grain = grainRand < aero * 1.1 ? 1.8 : 0.0;
+        float aeroDep = aero * lerp(1.0, grain, _Grain);
+
+        float facingGain = saturate(facing * 1.6);
+        float dep = s.amount * _FlowRate * s.density * (core * _CoreDensity + aeroDep * _AerosolDensity) * facingGain;
+
+        // --- Layer C: micro droplets (count is emission-rate based, stochastic-rounded on CPU) --
+        float dropA = 0.0;
+        uint dropletCount = (uint)s.dropletCount;
+        if (r < 3.2 * s.spread)
+        {
+            for (uint k = 0; k < dropletCount; k++)
+            {
+                uint h = GraffitiHash(seed * 7919u + k * 104729u + 17u);
+                float u1 = GraffitiHash01(h);
+                float u2 = GraffitiHash01(h ^ 0x9e3779b9u);
+                float u3 = GraffitiHash01(h + 0x632be5abu);
+                float u4 = GraffitiHash01(h * 3u + 0x85ebca6bu);
+                float rr = s.radius * s.spread * 0.62 * sqrt(-log(max(u1, 1e-4)));
+                float th = u2 * 6.2831853;
+                float2 c = float2(cos(th), sin(th)) * rr;
+                float size = s.dropletSize * lerp(0.25, 1.0, u3 * u3) * (u4 > 0.93 ? 2.3 : 1.0);
+                size = max(size, texel * 0.55);
+                float dd = length(q - c);
+                float cov = saturate((size - dd) / texel + 0.5);
+                dropA = max(dropA, cov * lerp(0.55, 1.0, u4));
+            }
+        }
+        dropA *= _DropletOpacity * facingGain;
+
+        // --- Layer D: overspray mist (sparse per-texel speckles) --------------------------------
+        float ovR = _OversprayRadius;
+        float ov = exp(-(r * r) / (ovR * ovR) * 1.6);
+        float pOv = 1.0 - exp(-s.overspray * s.amount * 1.6 * ov * facingGain);
+        float ovRand = GraffitiHash01(px, seed ^ 0xA511E9B3u);
+        float ovA = ovRand < pOv ? (0.2 + 0.45 * GraffitiHash01(px, seed + 0x51u)) : 0.0;
+
+        float alphaBody = 1.0 - exp(-dep);
+        float alpha = 1.0 - (1.0 - alphaBody) * (1.0 - dropA) * (1.0 - ovA);
+        alpha *= s.color.a;
+        if (alpha <= 1e-4)
+            continue;
+
+        // "Over" compositing keeps the top colour dominant: overlapping colours stay vivid.
+        float newA = paint.a + alpha * (1.0 - paint.a);
+        paint.rgb = (paint.rgb * paint.a * (1.0 - alpha) + s.color.rgb * alpha) / max(newA, 1e-4);
+        paint.a = newA;
+
+        float wetDeposit = (dep + dropA * 0.5 + ovA * 0.03) * s.wetness;
+        state.r = min(state.r + wetDeposit * _VolumeGain * s.color.a, _MaxVolume);
+        state.g = saturate(state.g + wetDeposit * _WetGain);
+        if (dep > 0.05)
+        {
+            // Fresh paint restarts the drip clock of this texel.
+            state.b = 0.0;
+            state.a = 0.0;
+        }
+        touched = true;
+    }
+
+    if (touched)
+    {
+        _Paint[px] = paint;
+        _State[px] = state;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drying + dripping
+// ---------------------------------------------------------------------------------------------
+
+int2 FlowStep(float2 dir)
+{
+    float m = max(abs(dir.x), abs(dir.y));
+    if (m < 1e-4)
+        return int2(0, 0);
+    return int2(round(dir / m));
+}
+
+bool Inside(int2 p)
+{
+    return p.x >= 0 && p.y >= 0 && p.x < (int)_Resolution && p.y < (int)_Resolution;
+}
+
+// Amount of paint volume texel p sends to p + step this substep.
+// Mass is conserved: paint only leaves when the target texel will gather it back.
+float OutFlow(int2 p, float4 st, float4 fl, float lane, float speedVar, out int2 step)
+{
+    step = FlowStep(fl.xy);
+    float slope = length(fl.xy) * _Gravity;
+    bool trail = st.a > 0.5;
+    if (_EnableDrips < 0.5 || slope < 0.12 || st.g <= 0.002 || st.b > _Lifetime || all(step == 0))
+        return 0.0;
+    if (!trail && lane <= 0.0)
+        return 0.0;              // drips only start inside drip lanes...
+    lane = max(lane, 0.35);      // ...but a running drip keeps going past the lane edge
+
+    // Lane centres release earlier and carry further than lane edges -> tapered drip heads.
+    float thr = trail ? _Residue * lerp(1.7, 0.7, lane) : _DripThreshold * lerp(1.6, 0.85, lane);
+    float excess = st.r - thr;
+    if (excess <= 0.0)
+        return 0.0;
+
+    int2 t = p + step;
+    if (!Inside(t))
+        return 0.0;
+    if (_PosMap[t].w < 0.25)
+        return 0.0;
+    float4 tf = _FlowMap[t];
+    if (abs(tf.w - fl.w) > 0.5)          // never cross into another UV island
+        return 0.0;
+    if (any(t - FlowStep(tf.xy) != p))   // target gathers from p only
+        return 0.0;
+
+    // Lane centres run faster than lane edges -> rounded / pointed drip heads instead of flat ends.
+    float speed = _DripSpeed * speedVar * lerp(0.4, 1.25, lane) * saturate(slope) / (1.0 + _Viscosity);
+    float rate = saturate(speed / max(fl.z, 1e-5) * _Dt);
+    rate *= saturate(st.g * 2.5);        // drying paint slows down
+    return excess * rate;
+}
+
+[numthreads(8, 8, 1)]
+void SimulateKernel(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _Resolution || id.y >= _Resolution)
+        return;
+
+    int2 x = int2(id.xy);
+    float4 P = _PaintIn[x];
+    float4 S = _StateIn[x];
+    float4 posX = _PosMap[x];
+    if (posX.w < 0.25)
+    {
+        _PaintOut[x] = P;
+        _StateOut[x] = S;
+        return;
+    }
+
+    float4 F = _FlowMap[x];
+    float laneX = _NormalMap[x].w;
+    float speedX = lerp(1.0 - _Variation, 1.0 + _Variation, saturate(posX.w * 2.0 - 1.0));
+
+    int2 stepX;
+    float outX = OutFlow(x, S, F, laneX, speedX, stepX);
+
+    float inV = 0.0;
+    float4 inP = 0.0;
+    float inAge = 0.0;
+    float inW = 0.0;
+    int2 u = x - stepX;
+    if (any(stepX != 0) && Inside(u))
+    {
+        float4 Su = _StateIn[u];
+        float4 posU = _PosMap[u];
+        if (posU.w >= 0.25 && Su.g > 0.002)
+        {
+            float4 Fu = _FlowMap[u];
+            float laneU = _NormalMap[u].w;
+            float speedU = lerp(1.0 - _Variation, 1.0 + _Variation, saturate(posU.w * 2.0 - 1.0));
+            int2 stepU;
+            float outU = OutFlow(u, Su, Fu, laneU, speedU, stepU);
+            if (outU > 0.0 && all(u + stepU == x))
+            {
+                inV = outU;
+                inP = _PaintIn[u];
+                inAge = Su.b;
+                inW = Su.g;
+            }
+        }
+    }
+
+    float keep = max(S.r - outX, 0.0);
+    float V = keep + inV;
+
+    if (inV > 0.0)
+    {
+        float existing = keep * P.a;
+        float w = P.a < 0.02 ? 1.0 : inV / max(inV + existing, 1e-4);
+        P.rgb = lerp(P.rgb, inP.rgb, w);
+        P.a = max(P.a, saturate(V / max(_Residue * 0.9, 1e-3)) * inP.a);
+        S.g = max(S.g, inW);
+        S.b = max(S.b, inAge + _Dt);
+        S.a = 1.0;
+    }
+
+    S.r = V;
+    S.g = max(S.g - _DryRate * _Dt, 0.0);
+
+    _PaintOut[x] = P;
+    _StateOut[x] = S;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Melt transition (clear canvas)
+//
+// The original artwork stays untouched in *In (the ping-pong partner buffer) for the whole transition; every frame
+// is computed directly from it (one bilinear sample per tap, no repeated resampling -> no accumulated blur, and the
+// result depends only on elapsed time, not on the frame rate). Model, per texel x (texel space, g = gravity flow):
+//   - each column (coordinate across the flow) slides down by its own displacement D = base(t) * column * lane * thickness
+//     (low-frequency regions melt at different speeds; narrow "drip lanes" run ahead with rounded tips)
+//   - paint that already passed x leaves a viscous trail only inside drip lanes, decaying with distance travelled,
+//     broken into droplets that stay on the wall
+//   - subtle sideways wobble varying along the stream; paint leaves the surface at island edges (never crosses islands)
+// ---------------------------------------------------------------------------------------------
+
+float _MeltProgress;     // 0..1 normalized transition time
+float _MeltTime;         // seconds (3 s reference) - animates the wobble
+float _MeltDisp;         // base displacement in texels at this time
+float _MeltVariation;    // 0..1 region speed variation
+float _MeltTrail;        // trail length in texels (drip lanes)
+float _MeltDroplets;     // 0..1 droplet separation
+float _MeltDistortion;   // sideways wobble amplitude in texels
+float _MeltThickness;    // liquid thickness multiplier
+float _MeltDrain;        // 0..1 remaining-pigment multiplier (stage 3 drainage)
+float _MeltSeed;
+
+// Straight back-traces in UV space can land on a texel that is near in UV but far away on the 3D surface (UV folds,
+// curved layouts). Such sources are rejected: paint only arrives from where it could physically have flowed from.
+float4 _MeltGravityObj;  // xyz = unit gravity direction in the surface's object space
+static float3 gMeltDest;
+static float gMeltMax;
+
+void SampleOriginal(float2 p, float island, out float4 pm, out float4 st)
+{
+    int2 i0 = int2(floor(p));
+    float2 f = p - float2(i0);
+    pm = 0.0;
+    st = 0.0;
+    [unroll] for (int k = 0; k < 4; k++)
+    {
+        int2 o = int2(k & 1, k >> 1);
+        int2 t = i0 + o;
+        if (!Inside(t)) continue;
+        float4 ps = _PosMap[t];
+        if (ps.w < 0.25 || abs(_FlowMap[t].w - island) > 0.5) continue;   // other island / empty: no paint
+        float3 dv = ps.xyz - gMeltDest;
+        if (dot(dv, dv) > gMeltMax * gMeltMax) continue;                   // not reachable on the 3D surface
+        if (dot(dv, _MeltGravityObj.xyz) > 0.002 + 0.02 * gMeltMax) continue;   // paint only flows downhill: source must be above
+        float w = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
+        float4 P = _PaintIn[t];
+        pm += float4(P.rgb * P.a, P.a) * w;
+        st += _StateIn[t] * w;
+    }
+}
+
+[numthreads(8, 8, 1)]
+void MeltKernel(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _Resolution || id.y >= _Resolution)
+        return;
+
+    int2 x = int2(id.xy);
+    float4 posX = _PosMap[x];
+    if (posX.w < 0.25)
+    {
+        _PaintOut[x] = 0.0;
+        _StateOut[x] = 0.0;
+        return;
+    }
+
+    float4 F = _FlowMap[x];
+    float island = F.w;
+    float slope = length(F.xy);
+    float2 g = slope > 1e-4 ? F.xy / slope : float2(0.0, -1.0);
+    float2 perp = float2(-g.y, g.x);
+    float flowable = smoothstep(0.08, 0.35, slope);      // surface-aware: (near) horizontal areas barely flow
+    float res = (float)_Resolution;
+    gMeltDest = posX.xyz;
+    // F.z = texel world size; the paint can have travelled at most the displacement (+ trail window) along the surface.
+    gMeltMax = 1e9;
+    float2 xf = float2(x);
+    float hn = dot(xf, perp) / res;                       // across-flow coordinate (canvas units)
+    float an = dot(xf, g) / res;                          // along-flow coordinate
+
+    // Column speed: broad regions (different melt speeds) x narrow drip lanes (fingers that run ahead).
+    float colN = GraffitiFbm(float3(hn * 5.0, _MeltSeed, 0.37));
+    float laneN = GraffitiValueNoise(float3(hn * 55.0, _MeltSeed * 1.7, 1.3)) * 0.65
+                + GraffitiValueNoise(float3(hn * 130.0, _MeltSeed * 2.3, 4.1)) * 0.35;
+    float lane = smoothstep(0.45, 0.85, laneN);           // soft lane profile: rounded finger tips, no hard shear
+    float column = lerp(1.0, 0.55 + 1.0 * colN, _MeltVariation) * (1.0 + 0.9 * lane * (0.4 + 0.6 * _MeltVariation));
+
+    // Blob speed anchored to where the paint STARTED (along the flow): parts of one shape melt at different rates,
+    // so shapes stretch and deform instead of sliding as rigid columns.
+    float Dc = _MeltDisp * column * flowable;
+    float anO = an - Dc / res;
+    float blob = GraffitiFbm(float3(hn * 3.4 + 2.1, anO * 3.4, _MeltSeed + 5.0));
+    float D0 = Dc * lerp(1.0, 0.45 + 1.1 * blob, _MeltVariation);
+    float4 pm0, st0;
+    SampleOriginal(xf - g * D0, island, pm0, st0);
+    float thick = saturate(st0.r * 0.33 * _MeltThickness);
+    // Stage 1: only thick paint creeps; everything flows from stage 2 on (displacement is still tiny when the gate opens).
+    float gate = lerp(smoothstep(0.2, 0.75, thick), 1.0, smoothstep(0.06, 0.2, _MeltProgress));
+    float D = D0 * lerp(0.6, 1.35, thick) * gate;
+    gMeltMax = (D * 1.5 + 6.0) * max(F.z, 1e-6) / max(_WorldScale, 1e-6) + 0.01;
+
+    // Sideways wobble that varies along the stream (organic, not a uniform shift).
+    float wob = (GraffitiValueNoise(float3((an + D / res) * 7.0 + _MeltTime * 0.35, hn * 9.0, _MeltSeed)) - 0.5) * 2.0;
+    float side = wob * _MeltDistortion * (0.25 + _MeltProgress) * flowable;
+
+    // Main body: the paint that has slid down to x.
+    float4 body, bodyS;
+    SampleOriginal(xf - g * D - perp * side, island, body, bodyS);
+
+    // Viscous trails: paint that originated between x-D and x already passed x and left a residue that decays with the
+    // distance travelled since. Long only inside drip lanes; thinner as the paint drains.
+    float L = _MeltTrail * lerp(0.06, 1.0, lane) * lerp(0.5, 1.4, thick) * lerp(1.0, 0.35, smoothstep(0.55, 1.0, _MeltProgress));
+    // Droplets: the trail breaks into beads that stay on the wall (mask anchored to the surface).
+    float bead = GraffitiValueNoise(float3(an * 140.0, hn * 60.0, _MeltSeed + 9.1));
+    float beadMask = 1.0 - _MeltDroplets * smoothstep(0.42, 0.62, bead) * smoothstep(0.2, 0.6, _MeltProgress);
+    float4 trail = 0.0;
+    float trailV = 0.0;
+    float W = min(D, 3.0 * L);                               // only recently passed paint leaves a visible residue
+    if (W > 0.5)
+    {
+        float jit = GraffitiHash01(uint2(x), 7u);            // per-texel jitter: dense, banding-free streaks
+        [unroll] for (int k = 0; k < 16; k++)
+        {
+            float since = W * ((k + jit) / 16.0);            // texels travelled since that paint passed x
+            float keep = exp(-since / max(L, 1e-3)) * 0.92 * beadMask;
+            if (keep < 0.01) continue;
+            float4 pk, sk;
+            SampleOriginal(xf - g * (D - since), island, pk, sk);
+            pk *= keep;
+            if (pk.a > trail.a)
+            {
+                trail = pk;
+                trailV = sk.r * keep;
+            }
+        }
+    }
+
+    // Composite (no pigment is created): body over trail.
+    float a = saturate(body.a + trail.a * (1.0 - body.a));
+    float3 pmRgb = body.rgb + trail.rgb * (1.0 - body.a);
+    float3 rgb = a > 1e-4 ? pmRgb / a : 0.0;
+    float V = min(max(bodyS.r, trailV), 6.0);
+
+    // Stage 3 drainage of whatever has not run off the surface yet.
+    a *= _MeltDrain;
+    V *= _MeltDrain;
+    float4 outP = a < 2e-3 ? 0.0 : float4(rgb, a);
+    float wet = outP.a > 0.0 ? 1.0 : 0.0;                 // liquid paint is wet and glossy
+    _PaintOut[x] = outP;
+    _StateOut[x] = float4(outP.a > 0.0 ? V : 0.0, wet, 0.0, 0.0);
+}

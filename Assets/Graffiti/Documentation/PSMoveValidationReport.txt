@@ -1,0 +1,27 @@
+[Graffiti] PS Move integration validation — 2026-12-01 13:15:47
+Native plugin
+  OK    PSMoveClient_CAPI.dll is x64 (1757696 bytes)
+  OK    Plugin enabled for Editor + Windows x64 player only
+  OK    Library loads; client version string: '0.9-alpha 9.0.0'
+ABI
+  OK    sizeof(PSMPSMoveEx) = 592
+  OK    sizeof(PSMControllerEx) = 48
+  OK    sizeof(PSMControllerList) = 484
+  OK    sizeof(PSMQuatf) = 16
+  OK    offsetof(PSMPSMoveEx.TriggerValue) = 568
+  OK    offsetof(PSMPSMoveEx.ResetPoseButtonPressTime) = 576
+  OK    offsetof(PSMControllerEx.DataFrameLastReceivedTime) = 32
+  OK    offsetof(PSMControllerList.count) = 480
+Service
+  WARN  PSMoveService process not running (start PSMoveService.exe for hardware tests)
+  WARN  TCP 127.0.0.1:9512 not reachable
+Scenes
+  OK    Graffiti_V02: PS Move connection + provider wired (127.0.0.1:9512, backend PSMoveService)
+  OK    Graffiti_V02: diagnostics panel wired
+  OK    Graffiti_V02: SprayInputRouter wired (mode Automatic)
+  OK    Graffiti_V02: V0.1 painting systems present
+  OK    PSMove_Diagnostics_V02: PS Move connection + provider wired (127.0.0.1:9512, backend PSMoveService)
+  OK    PSMove_Diagnostics_V02: diagnostics panel wired
+  OK    PSMove_Diagnostics_V02: orientation visualizer wired
+  OK    V0.1 scene preserved: Assets/Graffiti/Scenes/Graffiti_V01.unity
+Result: 0 error(s), 2 warning(s)

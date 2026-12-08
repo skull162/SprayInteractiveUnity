@@ -1,0 +1,37 @@
+V0.4 calibration diagnostic sequence — SIMULATED tracking data (not optical hardware) — 2026-12-03 14:42:08
+Simulated noise: 1 mm / 0.08° per sample (1 sigma)
+      true canvas in tracking space: (0.11, 2.43, 2.16) / (1.50, 357.00, 0.80)  (default assumption (0.00, 2.50, 2.00))
+PASS  K0 wizard reaches target capture (steps 1-4 with valid simulated tracking)   [CaptureTargets Hold the nozzle tip at the red target (2.0 cm spacer), keep still and pull the trigger (or SPACE).]
+PASS  K0b painting suspended during calibration   [suspended=True]
+PASS  K1 five stable point captures   [5/5, mean capture spread ±1.74 mm]
+PASS  K2 point registration recovers the true canvas pose   [corner error 0.07 mm, angle error 0.001°, residual RMS 0.09 mm]
+PASS  K3 TrackingSpace updated so the virtual canvas coincides with the physical canvas   [0.07 mm]
+PASS  K4 independent validation targets measured and evaluated   [PASS  8 target(s): mean 0.1 mm, RMS 0.1 mm, max 0.1 mm (limits RMS 20 / max 50 mm), max 0.0 px  [SIMULATED]]
+      V1: Δx -0.1 mm Δy -0.1 mm total 0.1 mm (0.03 px)
+      V2: Δx -0.1 mm Δy +0.0 mm total 0.1 mm (0.02 px)
+      V3: Δx +0.0 mm Δy +0.1 mm total 0.1 mm (0.03 px)
+      V4: Δx +0.0 mm Δy -0.1 mm total 0.1 mm (0.02 px)
+      V5: Δx +0.0 mm Δy +0.1 mm total 0.1 mm (0.01 px)
+      V6: Δx +0.0 mm Δy -0.1 mm total 0.1 mm (0.01 px)
+      V7: Δx +0.0 mm Δy +0.1 mm total 0.1 mm (0.02 px)
+      V8: Δx +0.1 mm Δy +0.0 mm total 0.1 mm (0.03 px)
+PASS  K5 wizard finishes into 6DoF painting; painting re-enabled   [active=False, suspended=False, mode=PSMove6DoF]
+PASS  K6 spray lands where the physical nozzle points (calibrated)   [hit error 0.02 mm, paint alpha at target 1.00, 15% away 0.00]
+PASS  K7 analytic ray-plane intersection matches the Unity collider   [0.000 mm]
+PASS  K8 no painting outside the calibrated canvas   [stamps +0, analytic inside=False]
+PASS  K9 a nozzle behind the canvas / pointing away never intersects   [nozzle behind the canvas surface]
+PASS  K10 tracking loss during capture rejects samples and restarts the window   [progress 0.44 -> 0, reason 'tracking lost - sample rejected']
+PASS  K11 capture completes after tracking recovers   [1 capture(s)]
+PASS  K12 fast movement prevents accidental capture   [position jitter 21.4 mm]
+PASS  K13 cancel restores the previous calibration   [moved during wizard=True, restored=True]
+PASS  K14 calibration / cancel never erases artwork   [paint checksum 884.1 -> 884.1, stamps during wizard 0, after cancel 0, wet paint settled after 8 s]
+PASS  K15 second ray from (almost) the same position is rejected   [Rejected: this ray starts only 2 cm from the previous ray at Bottom-left. Move at least 25 cm and aim again.]
+PASS  K16 ray captures (2 positions x 5 targets)   [10 rays]
+PASS  K17 ray-based calibration recovers the canvas pose and reports uncertainty   [corner error 0.51 mm, angle 0.010°, ray residual RMS 0.36 mm, predicted ±1.1 mm / ±0.015°, cond 8.0E+000]
+PASS  K18 mouse display mapping: corners editable, painting paused, aspect preserved (no stretch)   [canvas rect (x:166.40, y:93.60, width:1331.20, height:748.80), 166.4 / 166.4 px/m]
+PASS  K19 mouse test painting step enables mouse painting and is labelled display-only (not physical 6DoF)   [mode Mouse, status DisplayMappingOnly, physical True]
+PASS  K20 profile save -> load restores the calibration (JSON)   [0.000 mm; Saved C:/Users/Stutut/AppData/Local/Temp/DefaultCompany/My project\GraffitiCalibrationTest_639319057660347678\SequenceTest.json]
+PASS  K21 saving over an existing profile without overwrite is refused   [no silent overwrite]
+PASS  K22 changing the canvas size (non-16:9) keeps the artwork in canvas UV   [alpha 1.00 -> 1.00]
+PASS  K23 resized canvas maps rays to the new physical size   [uv (0.90, 0.10), metres (2.70, 0.24)]
+Result: 25 passed, 0 failed (SIMULATED data; physical hardware validation is separate)

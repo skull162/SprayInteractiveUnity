@@ -1,0 +1,37 @@
+[Graffiti] Tracking setup validation (V0.3) — 2026-12-01 13:15:47
+ABI (V0.3 additions)
+  OK    sizeof(PSMPhysicsData) = 56
+  OK    sizeof(PSMTrackerList) = 2344
+  OK    sizeof(PSMVector3f) = 12
+  OK    sizeof(PaintStamp) = 96
+  OK    offsetof(PSMTrackerList.count) = 2336
+Hardware / service (read-only checks)
+  WARN  PSMoveService not running
+  WARN  Optical tracker count is read live by the runtime (Tracking panel: 'trackers (API)'); the editor does not open a second client.
+Scenes
+  OK    Graffiti_V03: TrackingSpace rigid, origin (0.00, 0.00, -2.00), unit scale 0.01, PSMoveServiceRightHanded
+  OK    Graffiti_V03: 6DoF provider wired (nozzle offset (0.00, 0.00, 2.50) cm)
+  OK    Graffiti_V03: connection requests position + physics
+  OK    Graffiti_V03: tracking panel wired
+  OK    Graffiti_V03: router Mouse / 3DoF / Auto / 6DoF (default PSMove6DoF)
+  OK    Graffiti_V03: PS Move light follows paint colour
+  OK    Graffiti_V03: buttons: clear (hold), change mode, next preset
+  OK    Graffiti_V03: V0.1 paint engine and 1 paintable surface(s)
+  OK    Graffiti_3D_V03: TrackingSpace rigid, origin (0.00, 0.00, -2.50), unit scale 0.01, PSMoveServiceRightHanded
+  OK    Graffiti_3D_V03: 6DoF provider wired (nozzle offset (0.00, 0.00, 2.50) cm)
+  OK    Graffiti_3D_V03: connection requests position + physics
+  OK    Graffiti_3D_V03: tracking panel wired
+  OK    Graffiti_3D_V03: router Mouse / 3DoF / Auto / 6DoF (default PSMove6DoF)
+  OK    Graffiti_3D_V03: PS Move light follows paint colour
+  OK    Graffiti_3D_V03: buttons: clear (hold), change mode, next preset
+  OK    Graffiti_3D_V03: V0.1 paint engine and 2 paintable surface(s)
+  OK    PSMove_6DoF_Diagnostics_V03: TrackingSpace rigid, origin (0.00, 0.00, -2.00), unit scale 0.01, PSMoveServiceRightHanded
+  OK    PSMove_6DoF_Diagnostics_V03: 6DoF provider wired (nozzle offset (0.00, 0.00, 2.50) cm)
+  OK    PSMove_6DoF_Diagnostics_V03: connection requests position + physics
+  OK    PSMove_6DoF_Diagnostics_V03: tracking panel wired
+  OK    PSMove_6DoF_Diagnostics_V03: grid, origins, reference wall, curved surface, orbit camera
+  OK    earlier scene preserved: Graffiti_V01.unity
+  OK    earlier scene preserved: Graffiti_3D_V01.unity
+  OK    earlier scene preserved: Graffiti_V02.unity
+  OK    earlier scene preserved: PSMove_Diagnostics_V02.unity
+Result: 0 error(s), 2 warning(s)

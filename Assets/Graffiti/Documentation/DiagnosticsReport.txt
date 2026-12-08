@@ -1,0 +1,41 @@
+[Graffiti] Diagnostics — 2026-11-30 19:55:10
+Unity 6000.6.8f1, Direct3D12, NVIDIA GeForce RTX 4090
+GPU
+  OK    Compute shaders + random-write ARGBHalf supported
+Shaders
+  OK    Shader 'Graffiti/PaintOverlay' compiles
+  OK    Shader 'Hidden/Graffiti/SurfaceBake' compiles
+  OK    Shader 'Graffiti/SprayParticle' compiles
+  OK    Shader 'Graffiti/SprayCursor' compiles
+  OK    PaintSimulation.compute compiles (StampKernel, SimulateKernel)
+Assets
+  OK    M_Charcoal.mat → Universal Render Pipeline/Lit
+  OK    M_Chrome.mat → Universal Render Pipeline/Lit
+  OK    M_ConcretePillar.mat → Universal Render Pipeline/Lit
+  OK    M_DarkConcreteFloor.mat → Universal Render Pipeline/Lit
+  OK    M_DiagBoard.mat → Universal Render Pipeline/Unlit
+  OK    M_DiagBulb.mat → Universal Render Pipeline/Unlit
+  OK    M_DiagControllerBody.mat → Universal Render Pipeline/Lit
+  OK    M_DiagLine.mat → Sprites/Default
+  OK    M_GraffitiWall.mat → Universal Render Pipeline/Lit
+  OK    M_PaintOverlay.mat → Graffiti/PaintOverlay
+  OK    M_SprayCursor.mat → Graffiti/SprayCursor
+  OK    M_SprayParticle.mat → Graffiti/SprayParticle
+  OK    M_Tire.mat → Universal Render Pipeline/Lit
+  OK    M_WallFrame.mat → Universal Render Pipeline/Lit
+  OK    M_WeatheredCar.mat → Universal Render Pipeline/Lit
+  OK    5 brush presets: Taguar Neon, Fine Tag, Fat Cap, Soft Mist, Splatter
+  OK    Layer 'Paintable' = 8
+Scenes
+  OK    Graffiti_V01: GraffitiManager wired (5 presets, quality Medium)
+  OK    Graffiti_V01: SprayController wired
+  OK    Graffiti_V01/Graffiti Wall: paintable (627 verts, UV overlap 0.0 %)
+  OK    Graffiti_V01: UI wired
+  OK    Graffiti_V01: EventSystem present
+  OK    Graffiti_3D_V01: GraffitiManager wired (5 presets, quality Medium)
+  OK    Graffiti_3D_V01: SprayController wired
+  OK    Graffiti_3D_V01/Body: paintable (15385 verts, UV overlap 0.0 %)
+  OK    Graffiti_3D_V01/Paintable Pillar: paintable (2523 verts, UV overlap 0.0 %)
+  OK    Graffiti_3D_V01: UI wired
+  OK    Graffiti_3D_V01: EventSystem present
+Result: 0 error(s), 0 warning(s)

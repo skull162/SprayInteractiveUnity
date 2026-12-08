@@ -1,0 +1,21 @@
+[Graffiti] Calibration validation (V0.4) — 2026-12-01 18:42:09
+Profiles
+  WARN  no saved profiles in C:/Users/Stutut/AppData/LocalLow/DefaultCompany/My project\Graffiti\CalibrationProfiles (create one with the wizard)
+Scenes
+  OK    Graffiti_V04: canvas 8 x 4.5 m at (0.00, 2.50, 0.00), normal (0.00, 0.00, -1.00)
+  OK    Graffiti_V04: CalibrationManager wired (5 calibration / 8 validation targets)
+  OK    Graffiti_V04: wizard, solver, profiles, display, targets, coverage, operator panel wired
+  OK    Graffiti_V04: spray controller uses the calibrated canvas (ray-plane check, bounds)
+  OK    Graffiti_V04: mouse, PS Move 3DoF and 6DoF inputs preserved
+  OK    Calibration_Diagnostics_V04: canvas 4 x 2.25 m at (0.00, 1.40, 0.00), normal (0.00, 0.00, -1.00)
+  OK    Calibration_Diagnostics_V04: CalibrationManager wired (5 calibration / 8 validation targets)
+  OK    Calibration_Diagnostics_V04: wizard, solver, profiles, display, targets, coverage, operator panel wired
+  OK    Calibration_Diagnostics_V04: orbit camera, world / tracking origins, canvas axes, controller, ray, heatmap
+  OK    earlier scene preserved: Graffiti_V01.unity
+  OK    earlier scene preserved: Graffiti_3D_V01.unity
+  OK    earlier scene preserved: Graffiti_V02.unity
+  OK    earlier scene preserved: PSMove_Diagnostics_V02.unity
+  OK    earlier scene preserved: Graffiti_V03.unity
+  OK    earlier scene preserved: Graffiti_3D_V03.unity
+  OK    earlier scene preserved: PSMove_6DoF_Diagnostics_V03.unity
+Result: 0 error(s), 1 warning(s)

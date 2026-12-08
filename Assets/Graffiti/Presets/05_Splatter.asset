@@ -1,0 +1,44 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 758a6596c462ae748a48c8215129bdcf, type: 3}
+  m_Name: 05_Splatter
+  m_EditorClassIdentifier: Graffiti.Runtime::Graffiti.SprayBrushPreset
+  displayName: Splatter
+  description: Irregular concentrated droplets of many sizes with reduced continuous core.
+  sprayDistance: 0.4
+  settings:
+    brushSize: 0.07
+    opacity: 1
+    intensity: 1.15
+    flowRate: 0.8
+    hardness: 0.4
+    coreDensity: 0.25
+    aerosolSpread: 1.4
+    noiseStrength: 0.9
+    dropletDensity: 3
+    dropletSize: 3.2
+    oversprayIntensity: 0.8
+    oversprayRadius: 3.2
+    wetness: 1.4
+    viscosity: 0.8
+    enableDrips: 1
+    dripThreshold: 1.8
+    dripSpeed: 0.2
+    dryingSpeed: 0.09
+    gravityStrength: 1
+    maxDripLifetime: 6
+    dripWidth: 0.01
+    dripVariation: 0.7
+    surfaceGloss: 0.85
+    emission: 0.06
+    particles: 1
+    hueCycle: 0
