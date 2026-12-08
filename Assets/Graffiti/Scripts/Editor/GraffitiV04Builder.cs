@@ -212,6 +212,12 @@ namespace Graffiti.Editor
             gm.objectSceneName = "Graffiti_3D_V03";
 
             var wall = Object.FindObjectsByType<PaintableSurface>(FindObjectsInactive.Include).First(s => s.name == "Graffiti Wall");
+            var wallRenderer = wall.GetComponent<MeshRenderer>();
+            if (wallRenderer != null)
+            {
+                var blackWall = AssetDatabase.LoadAssetAtPath<Material>(GraffitiAssetBuilder.Root + "/Materials/M_GraffitiWall_Black.mat");
+                if (blackWall != null) wallRenderer.sharedMaterial = blackWall;
+            }
             var frame = GameObject.Find("Wall Frame");
             // Wall mesh: 8 x 4.5 m, pivot at the bottom centre, visible face towards -Z.
             var canvasGo = new GameObject("Physical Canvas");
