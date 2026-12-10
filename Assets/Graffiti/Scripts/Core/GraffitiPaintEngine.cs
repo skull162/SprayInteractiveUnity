@@ -17,6 +17,12 @@ namespace Graffiti
         readonly int stampKernel;
         readonly int simulateKernel;
         readonly int meltKernel;
+        readonly int decideKernel;
+        readonly int rewetKernel;
+        float oversprayReach = 2.4f;
+
+        /// <summary>V0.5 wet paint interaction settings (set by GraffitiManager every frame).</summary>
+        public WetPaintSettings WetPaint { get; set; } = new WetPaintSettings();
         readonly ComputeBuffer stampBuffer;
         readonly ComputeBuffer tileBuffer;
         readonly PaintStamp[] batch = new PaintStamp[MaxStampsPerDispatch];
@@ -137,6 +143,8 @@ namespace Graffiti
             public static readonly int Grain = Shader.PropertyToID("_Grain");
             public static readonly int DropletOpacity = Shader.PropertyToID("_DropletOpacity");
             public static readonly int OversprayRadius = Shader.PropertyToID("_OversprayRadius");
+            public static readonly int OversprayFalloff = Shader.PropertyToID("_OversprayFalloff");
+            public static readonly int OversprayRandom = Shader.PropertyToID("_OversprayRandom");
             public static readonly int VolumeGain = Shader.PropertyToID("_VolumeGain");
             public static readonly int WetGain = Shader.PropertyToID("_WetGain");
             public static readonly int MaxVolume = Shader.PropertyToID("_MaxVolume");
@@ -150,6 +158,31 @@ namespace Graffiti
             public static readonly int EnableDrips = Shader.PropertyToID("_EnableDrips");
             public static readonly int Variation = Shader.PropertyToID("_Variation");
             public static readonly int Gravity = Shader.PropertyToID("_Gravity");
+            public static readonly int Mix = Shader.PropertyToID("_Mix");
+            public static readonly int MixIn = Shader.PropertyToID("_MixIn");
+            public static readonly int MixOut = Shader.PropertyToID("_MixOut");
+            public static readonly int Decision = Shader.PropertyToID("_Decision");
+            public static readonly int DecisionOut = Shader.PropertyToID("_DecisionOut");
+            public static readonly int Coats = Shader.PropertyToID("_Coats");
+            public static readonly int CoatsIn = Shader.PropertyToID("_CoatsIn");
+            public static readonly int DripMode = Shader.PropertyToID("_DripMode");
+            public static readonly int CoatsNeeded = Shader.PropertyToID("_CoatsNeeded");
+            public static readonly int CoatGap = Shader.PropertyToID("_CoatGap");
+            public static readonly int CoatMin = Shader.PropertyToID("_CoatMin");
+            public static readonly int LayerResistance = Shader.PropertyToID("_LayerResistance");
+            public static readonly int MixEnabled = Shader.PropertyToID("_MixEnabled");
+            public static readonly int MixStrength = Shader.PropertyToID("_MixStrength");
+            public static readonly int MixDuration = Shader.PropertyToID("_MixDuration");
+            public static readonly int WetLifetime = Shader.PropertyToID("_WetLifetime");
+            public static readonly int Diffusion = Shader.PropertyToID("_Diffusion");
+            public static readonly int MergeStrength = Shader.PropertyToID("_MergeStrength");
+            public static readonly int DryResistance = Shader.PropertyToID("_DryResistance");
+            public static readonly int MaxLength = Shader.PropertyToID("_MaxLength");
+            public static readonly int HeadSize = Shader.PropertyToID("_HeadSize");
+            public static readonly int Taper = Shader.PropertyToID("_Taper");
+            public static readonly int Waviness = Shader.PropertyToID("_Waviness");
+            public static readonly int Cohesion = Shader.PropertyToID("_Cohesion");
+            public static readonly int RewetLevel = Shader.PropertyToID("_RewetLevel");
             public static readonly int MeltProgress = Shader.PropertyToID("_MeltProgress");
             public static readonly int MeltTime = Shader.PropertyToID("_MeltTime");
             public static readonly int MeltDisp = Shader.PropertyToID("_MeltDisp");
@@ -180,6 +213,8 @@ namespace Graffiti
             stampKernel = compute.FindKernel("StampKernel");
             simulateKernel = compute.FindKernel("SimulateKernel");
             meltKernel = compute.FindKernel("MeltKernel");
+            decideKernel = compute.FindKernel("DecideKernel");
+            rewetKernel = compute.FindKernel("RewetKernel");
             stampBuffer = new ComputeBuffer(MaxStampsPerDispatch, PaintStamp.Stride, ComputeBufferType.Structured);
             tileBuffer = new ComputeBuffer(tiles.Length, sizeof(uint), ComputeBufferType.Structured);
         }
@@ -316,8 +351,31 @@ namespace Graffiti
             }
         }
 
+        void SetWetPaintConstants()
+        {
+            var w = WetPaint ?? (WetPaint = new WetPaintSettings());
+            compute.SetFloat(Ids.MixEnabled, w.enableColorMixing ? 1f : 0f);
+            compute.SetFloat(Ids.MixStrength, w.mixingStrength);
+            compute.SetFloat(Ids.MixDuration, w.mixingDuration);
+            compute.SetFloat(Ids.WetLifetime, w.wetPaintLifetime);
+            compute.SetFloat(Ids.Diffusion, w.colorDiffusion);
+            compute.SetFloat(Ids.MergeStrength, w.dripMergeStrength);
+            compute.SetFloat(Ids.DryResistance, w.dryPaintResistance);
+            compute.SetFloat(Ids.MaxLength, w.dripMaxLength);
+            compute.SetFloat(Ids.HeadSize, w.dripHeadSize);
+            compute.SetFloat(Ids.Taper, w.dripTaper);
+            compute.SetFloat(Ids.Waviness, w.dripWaviness);
+            compute.SetFloat(Ids.Cohesion, w.dripCohesion);
+            compute.SetFloat(Ids.DripMode, w.dripMode == DripMode.Layered ? 1f : 0f);
+            compute.SetFloat(Ids.CoatsNeeded, w.coatsToDrip);
+            compute.SetFloat(Ids.CoatGap, w.coatGap);
+            compute.SetFloat(Ids.CoatMin, w.minCoatThickness);
+            compute.SetFloat(Ids.LayerResistance, w.layeredDripResistance);
+        }
+
         void SetStampConstants(BrushSettings b)
         {
+            SetWetPaintConstants();
             compute.SetFloat(Ids.FlowRate, BaseFlowRate * b.flowRate);
             compute.SetFloat(Ids.Hardness, Mathf.Clamp(b.hardness, 0f, 0.98f));
             compute.SetFloat(Ids.CoreDensity, b.coreDensity);
@@ -327,6 +385,10 @@ namespace Graffiti
             compute.SetFloat(Ids.Grain, 0.85f);
             compute.SetFloat(Ids.DropletOpacity, 0.95f);
             compute.SetFloat(Ids.OversprayRadius, b.oversprayRadius);
+            compute.SetFloat(Ids.OversprayFalloff, b.oversprayFalloff);
+            compute.SetFloat(Ids.OversprayRandom, b.oversprayRandomness);
+            // Same formula as OversprayReach() in the shader: tile culling must cover the whole mist.
+            oversprayReach = b.oversprayRadius * (1f + 0.4f * b.oversprayRandomness) * (1f + 0.5f * b.oversprayFalloff);
             compute.SetFloat(Ids.VolumeGain, VolumeGain);
             compute.SetFloat(Ids.WetGain, WetGain);
             compute.SetFloat(Ids.MaxVolume, MaxVolume);
@@ -344,6 +406,8 @@ namespace Graffiti
 
             compute.SetTexture(stampKernel, Ids.Paint, buffers.Paint);
             compute.SetTexture(stampKernel, Ids.State, buffers.State);
+            compute.SetTexture(stampKernel, Ids.Mix, buffers.Mix);
+            compute.SetTexture(stampKernel, Ids.Coats, buffers.Coats);
             compute.SetTexture(stampKernel, Ids.PosMap, buffers.PosMap);
             compute.SetTexture(stampKernel, Ids.NormalMap, buffers.NormalMap);
             compute.SetTexture(stampKernel, Ids.FlowMap, buffers.FlowMap);
@@ -368,7 +432,7 @@ namespace Graffiti
                 for (int i = 0; i < n; i++)
                 {
                     ref var st = ref batch[i];
-                    float reach = st.radius * Mathf.Max(3.6f, 3.4f * st.spread) * Mathf.Max(st.reachScale, 1f) + 0.05f / Mathf.Max(s.WorldScale, 1e-5f);
+                    float reach = st.radius * Mathf.Max(Mathf.Max(3.6f, 3.4f * st.spread), 1.2f * oversprayReach) * Mathf.Max(st.reachScale, 1f) + 0.05f / Mathf.Max(s.WorldScale, 1e-5f);
                     Vector3 r = new Vector3(reach, reach, reach);
                     min = Vector3.Min(min, st.position - r);
                     max = Vector3.Max(max, st.position + r);
@@ -402,7 +466,11 @@ namespace Graffiti
 
         void Simulate(float deltaTime, float time, BrushSettings b)
         {
-            float activeWindow = 1f / Mathf.Max(b.dryingSpeed, 0.01f) + b.maxDripLifetime + 1f;
+            // Surfaces are simulated only while paint can still be wet: drying time (bounded by the wet lifetime when
+            // mixing is on) + drip lifetime. Fully dried surfaces are skipped.
+            float dryTime = 1f / Mathf.Max(b.dryingSpeed, 0.01f);
+            if (WetPaint != null && WetPaint.enableColorMixing) dryTime = Mathf.Min(dryTime, WetPaint.wetPaintLifetime);
+            float activeWindow = dryTime + b.maxDripLifetime + 1f;
             var all = PaintableSurface.Active;
             for (int i = 0; i < all.Count; i++)
                 if (all[i].buffers != null && time - all[i].lastPaintTime <= activeWindow) SimulatingSurfaces++;
@@ -441,17 +509,32 @@ namespace Graffiti
                 float dt = tick / substeps;
                 compute.SetFloat(Ids.Dt, dt);
                 compute.SetInt(Ids.Resolution, buffers.resolution);
-                compute.SetTexture(simulateKernel, Ids.PosMap, buffers.PosMap);
-                compute.SetTexture(simulateKernel, Ids.NormalMap, buffers.NormalMap);
-                compute.SetTexture(simulateKernel, Ids.FlowMap, buffers.FlowMap);
+                compute.SetFloat(Ids.WorldScale, s.WorldScale);
+                foreach (int kernel in new[] { decideKernel, simulateKernel })
+                {
+                    compute.SetTexture(kernel, Ids.PosMap, buffers.PosMap);
+                    compute.SetTexture(kernel, Ids.NormalMap, buffers.NormalMap);
+                    compute.SetTexture(kernel, Ids.FlowMap, buffers.FlowMap);
+                }
+                compute.SetTexture(decideKernel, Ids.DecisionOut, buffers.Decision);
+                compute.SetTexture(simulateKernel, Ids.Decision, buffers.Decision);
+                compute.SetTexture(simulateKernel, Ids.Coats, buffers.Coats);
+                compute.SetTexture(decideKernel, Ids.CoatsIn, buffers.Coats);
                 int groups = Mathf.CeilToInt(buffers.resolution / 8f);
 
                 for (int k = 0; k < ticks * substeps; k++)
                 {
+                    // Pass 1: every texel decides where its liquid goes (one destination).
+                    compute.SetTexture(decideKernel, Ids.StateIn, buffers.State);
+                    compute.SetTexture(decideKernel, Ids.MixIn, buffers.Mix);
+                    compute.Dispatch(decideKernel, groups, groups, 1);
+                    // Pass 2: gather from all neighbours that chose this texel; mixing, diffusion, drying.
                     compute.SetTexture(simulateKernel, Ids.PaintIn, buffers.Paint);
                     compute.SetTexture(simulateKernel, Ids.StateIn, buffers.State);
+                    compute.SetTexture(simulateKernel, Ids.MixIn, buffers.Mix);
                     compute.SetTexture(simulateKernel, Ids.PaintOut, buffers.PaintNext);
                     compute.SetTexture(simulateKernel, Ids.StateOut, buffers.StateNext);
+                    compute.SetTexture(simulateKernel, Ids.MixOut, buffers.MixNext);
                     compute.Dispatch(simulateKernel, groups, groups, 1);
                     buffers.Swap();
                     SimStepsLastFrame++;
@@ -515,6 +598,41 @@ namespace Graffiti
         {
             foreach (var s in PaintableSurface.Active)
                 if (InScope(s)) ClearSurface(s);
+        }
+
+        /// <summary>
+        /// Live preview: re-liquefies the existing paint of every in-scope surface (wetness = level, drip clock and wet age
+        /// restarted) and wakes its simulation, so changed liquid / mixing / drip settings act on it right away.
+        /// Pigment, coverage and volume stay as they are. One full-texture dispatch per painted surface. Returns the
+        /// number of surfaces affected (0 while the melt clear runs).
+        /// </summary>
+        public int RewetExisting(float level, float time)
+        {
+            if (Melting) return 0;
+            SetWetPaintConstants();
+            int n = 0;
+            foreach (var s in PaintableSurface.Active)
+            {
+                var b = s.buffers;
+                if (b == null || float.IsNegativeInfinity(s.lastPaintTime) || !InScope(s)) continue;
+                compute.SetInt(Ids.Resolution, b.resolution);
+                compute.SetFloat(Ids.RewetLevel, level);
+                compute.SetTexture(rewetKernel, Ids.PosMap, b.PosMap);
+                compute.SetTexture(rewetKernel, Ids.Paint, b.Paint);
+                compute.SetTexture(rewetKernel, Ids.State, b.State);
+                compute.SetTexture(rewetKernel, Ids.Mix, b.Mix);
+                int groups = Mathf.CeilToInt(b.resolution / 8f);
+                compute.Dispatch(rewetKernel, groups, groups, 1);
+                s.lastPaintTime = time;                  // keeps the surface inside the simulation window
+                n++;
+            }
+            return n;
+        }
+
+        /// <summary>Drops stamps queued this frame but not yet applied (e.g. when painting is suspended mid-frame).</summary>
+        public void DiscardQueuedStamps()
+        {
+            foreach (var s in PaintableSurface.Active) s.queueCount = 0;
         }
 
         /// <summary>Clears every surface regardless of the scope (operator "clear all targets").</summary>

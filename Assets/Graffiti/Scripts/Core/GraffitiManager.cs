@@ -36,6 +36,11 @@ namespace Graffiti
         [Range(0.5f, 2f)] public float paintBrightness = 1f;
         public bool showCursor = true;
 
+        [Header("Wet Paint & Drip Settings (V0.5)")]
+        [Tooltip("Time-dependent wet pigment mixing, drip merging and drip shape. The existing liquid parameters " +
+                 "(wetness, viscosity, drips, drying, gravity) stay in the brush settings.")]
+        public WetPaintSettings wetPaint = new WetPaintSettings();
+
         [Header("Melt Transition Settings")]
         [Tooltip("Clear Canvas (button, C / Delete, PS Move PS-hold, operator reset) melts the artwork away before clearing. " +
                  "Shift+C / Shift+Delete = instant clear.")]
@@ -156,6 +161,7 @@ namespace Graffiti
             if (appliedQuality != quality) SetQuality(quality);
             else if (!Mathf.Approximately(Engine.Quality.simulationRate, Quality.simulationRate)) Engine.SetQuality(Quality);
             ApplyGlobals();
+            Engine.WetPaint = wetPaint;
             Engine.Tick(Time.deltaTime, Time.time, brush, overlayMaterial);
         }
 

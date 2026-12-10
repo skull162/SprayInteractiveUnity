@@ -17,6 +17,8 @@ namespace Graffiti
         public SprayController controller;
         public PerformanceMonitor performance;
         public bool advancedOpen;
+        [Tooltip("V0.5 WET PAINT & DRIP SETTINGS panel (found or created on this object when empty).")]
+        public WetPaintPanel wetPaintPanel;
 
         static readonly Color PanelColor = new Color(0.06f, 0.06f, 0.07f, 0.86f);
         static readonly Color ControlColor = new Color(0.18f, 0.18f, 0.2f, 1f);
@@ -169,6 +171,8 @@ namespace Graffiti
             var adv = Button(buttons, "ADVANCED ▸", ToggleAdvanced, 12);
             adv.GetComponent<LayoutElement>().flexibleWidth = 1.3f;
             advancedButtonText = adv.GetComponentInChildren<Text>();
+            var wetRow = Row(main, 28);
+            Button(wetRow, "WET PAINT & DRIPS", ToggleWetPaint, 12).GetComponent<LayoutElement>().flexibleWidth = 1;
 
             var qualityRow = Row(main, 26);
             var ql = Label(qualityRow, "Quality", 13, FontStyle.Normal, DimText, 26);
@@ -198,19 +202,11 @@ namespace Graffiti
             Slider(ap, "Droplet size", 0.1f, 4, () => manager.brush.dropletSize, v => manager.brush.dropletSize = v, "F2");
             Slider(ap, "Overspray", 0, 3, () => manager.brush.oversprayIntensity, v => manager.brush.oversprayIntensity = v, "F2");
             Slider(ap, "Overspray radius", 1, 5, () => manager.brush.oversprayRadius, v => manager.brush.oversprayRadius = v, "F2");
-            Slider(ap, "Paint wetness", 0, 3, () => manager.brush.wetness, v => manager.brush.wetness = v, "F2");
-            Slider(ap, "Paint viscosity", 0, 5, () => manager.brush.viscosity, v => manager.brush.viscosity = v, "F2");
-            Slider(ap, "Drip threshold", 0.2f, 10, () => manager.brush.dripThreshold, v => manager.brush.dripThreshold = v, "F2");
-            Slider(ap, "Drip speed", 0.01f, 1, () => manager.brush.dripSpeed, v => manager.brush.dripSpeed = v, "F2", " m/s");
-            Slider(ap, "Drip lifetime", 0.5f, 20, () => manager.brush.maxDripLifetime, v => manager.brush.maxDripLifetime = v, "F1", " s");
-            Slider(ap, "Drip width", 0.003f, 0.06f, () => manager.brush.dripWidth, v => manager.brush.dripWidth = v, "F3", " m");
-            Slider(ap, "Drip variation", 0, 1, () => manager.brush.dripVariation, v => manager.brush.dripVariation = v, "F2");
-            Slider(ap, "Drying speed", 0.01f, 2, () => manager.brush.dryingSpeed, v => manager.brush.dryingSpeed = v, "F2");
-            Slider(ap, "Gravity strength", 0, 3, () => manager.brush.gravityStrength, v => manager.brush.gravityStrength = v, "F2");
+            Slider(ap, "Overspray softness", 0, 1, () => manager.brush.oversprayFalloff, v => manager.brush.oversprayFalloff = v, "F2");
+            Slider(ap, "Overspray randomness", 0, 1, () => manager.brush.oversprayRandomness, v => manager.brush.oversprayRandomness = v, "F2");
             Slider(ap, "Surface gloss", 0, 1, () => manager.brush.surfaceGloss, v => manager.brush.surfaceGloss = v, "F2");
             Slider(ap, "Emission", 0, 1, () => manager.brush.emission, v => manager.brush.emission = v, "F2");
             Toggle(ap, "Aerosol particles", () => manager.brush.particles, v => manager.brush.particles = v);
-            Toggle(ap, "Dripping", () => manager.brush.enableDrips, v => manager.brush.enableDrips = v);
             Toggle(ap, "Spray cursor", () => manager.showCursor, v => manager.showCursor = v);
             advancedPanel.SetActive(advancedOpen);
 
@@ -224,6 +220,18 @@ namespace Graffiti
         {
             if (string.IsNullOrEmpty(name)) return "?";
             return name.Length <= 8 ? name : name.Replace("Taguar ", "").Replace(" ", "\n");
+        }
+
+        /// <summary>Shows / hides the WET PAINT &amp; DRIP SETTINGS panel (liquid parameters live there since V0.5).</summary>
+        void ToggleWetPaint()
+        {
+            if (wetPaintPanel == null) wetPaintPanel = GetComponent<WetPaintPanel>();
+            if (wetPaintPanel == null)
+            {
+                wetPaintPanel = gameObject.AddComponent<WetPaintPanel>();
+                wetPaintPanel.manager = manager;
+            }
+            wetPaintPanel.Toggle();
         }
 
         void ToggleAdvanced()

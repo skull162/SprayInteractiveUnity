@@ -23,8 +23,8 @@ MonoBehaviour:
     hardness: 0.55
     coreDensity: 1.4
     aerosolSpread: 1.1
-    noiseStrength: 0.6
-    dropletDensity: 1.3
+    noiseStrength: 0.75
+    dropletDensity: 1.5
     dropletSize: 1.4
     oversprayIntensity: 1
     oversprayRadius: 2.2

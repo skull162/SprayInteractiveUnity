@@ -19,6 +19,7 @@ namespace Graffiti.Editor
             public Shader bakeShader;
             public Material overlay;
             public Material wall;
+            public Material wallBlack;
             public Material wallFrame;
             public Material floor;
             public Material environment;
@@ -60,6 +61,7 @@ namespace Graffiti.Editor
 
             var lit = Shader.Find("Universal Render Pipeline/Lit");
             a.wall = LitMaterial("M_GraffitiWall", lit, concrete, new Color(0.93f, 0.92f, 0.9f), 0.12f, new Vector2(2.5f, 1.4f));
+            a.wallBlack = EnsureLitVariant("M_GraffitiWall_Black", lit, concrete, new Color(0.025f, 0.025f, 0.028f), 0.08f, new Vector2(2.5f, 1.4f));
             a.wallFrame = LitMaterial("M_WallFrame", lit, concrete, new Color(0.36f, 0.36f, 0.37f), 0.1f, new Vector2(3f, 1f));
             a.floor = LitMaterial("M_DarkConcreteFloor", lit, concrete, new Color(0.17f, 0.17f, 0.18f), 0.18f, new Vector2(8f, 8f));
             a.environment = LitMaterial("M_Charcoal", lit, concrete, new Color(0.075f, 0.075f, 0.08f), 0.05f, new Vector2(6f, 3f));
@@ -80,7 +82,7 @@ namespace Graffiti.Editor
 
             a.presets = BuildPresets(false);
 
-            foreach (var m in new[] { a.wall, a.wallFrame, a.floor, a.environment, a.carBody, a.tire, a.chrome, a.pillar, a.overlay, a.particle, a.cursor })
+            foreach (var m in new[] { a.wall, a.wallBlack, a.wallFrame, a.floor, a.environment, a.carBody, a.tire, a.chrome, a.pillar, a.overlay, a.particle, a.cursor })
                 EditorUtility.SetDirty(m);
             AssetDatabase.SaveAssets();
             return a;
@@ -164,6 +166,23 @@ namespace Graffiti.Editor
             m.SetColor("_BaseColor", color);
             m.SetFloat("_Smoothness", smoothness);
             m.SetFloat("_Metallic", metallic);
+            return m;
+        }
+
+        /// <summary>Creates a material variant with defaults only if missing, preserving Inspector tweaks across rebuilds.</summary>
+        static Material EnsureLitVariant(string name, Shader lit, Texture2D albedo, Color color, float smoothness, Vector2 tiling, float metallic = 0f)
+        {
+            string path = $"{Root}/Materials/{name}.mat";
+            bool created = AssetDatabase.LoadAssetAtPath<Material>(path) == null;
+            var m = EnsureMaterial(name, lit);
+            if (created)
+            {
+                m.SetTexture("_BaseMap", albedo);
+                m.SetTextureScale("_BaseMap", tiling);
+                m.SetColor("_BaseColor", color);
+                m.SetFloat("_Smoothness", smoothness);
+                m.SetFloat("_Metallic", metallic);
+            }
             return m;
         }
 
