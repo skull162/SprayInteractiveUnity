@@ -20,10 +20,18 @@ namespace Graffiti
         public RenderTexture NormalMap { get; private set; }
         public RenderTexture FlowMap { get; private set; }
 
-        readonly RenderTexture paintA, paintB, stateA, stateB;
+        readonly RenderTexture paintA, paintB, stateA, stateB, mixA, mixB;
         bool flipped;
 
         public RenderTexture Paint => flipped ? paintB : paintA;
+        /// <summary>Wet paint mixing: rgb = target (mixed) pigment the displayed colour relaxes towards, a = wet age (s).</summary>
+        public RenderTexture Mix => flipped ? mixB : mixA;
+        public RenderTexture MixNext => flipped ? mixA : mixB;
+        /// <summary>Drip decision per texel (x = outflow volume, y = step code); scratch, rewritten every substep.</summary>
+        public RenderTexture Decision { get; private set; }
+        /// <summary>Coat counter for the Layered drip mode: x = completed coats, y = volume of the current coat,
+        /// z = seconds since real paint last landed here. Not ping-ponged (each kernel only touches its own texel).</summary>
+        public RenderTexture Coats { get; private set; }
         public RenderTexture State => flipped ? stateB : stateA;
         public RenderTexture PaintNext => flipped ? paintA : paintB;
         public RenderTexture StateNext => flipped ? stateA : stateB;
@@ -56,6 +64,12 @@ namespace Graffiti
             paintB = Create(GraphicsFormat.R16G16B16A16_SFloat, true, name + "_PaintB");
             stateA = Create(GraphicsFormat.R16G16B16A16_SFloat, true, name + "_StateA");
             stateB = Create(GraphicsFormat.R16G16B16A16_SFloat, true, name + "_StateB");
+            mixA = Create(GraphicsFormat.R16G16B16A16_SFloat, true, name + "_MixA");
+            mixB = Create(GraphicsFormat.R16G16B16A16_SFloat, true, name + "_MixB");
+            Decision = Create(GraphicsFormat.R32G32B32A32_SFloat, true, name + "_DripDecision");
+            Decision.filterMode = FilterMode.Point;
+            Coats = Create(GraphicsFormat.R16G16B16A16_SFloat, true, name + "_Coats");
+            Coats.filterMode = FilterMode.Point;
             PosMap = Create(GraphicsFormat.R32G32B32A32_SFloat, false, name + "_PosMap");
             NormalMap = Create(GraphicsFormat.R8G8B8A8_UNorm, false, name + "_NormalMap");
             FlowMap = Create(GraphicsFormat.R16G16B16A16_SFloat, false, name + "_FlowMap");
@@ -63,7 +77,7 @@ namespace Graffiti
             NormalMap.filterMode = FilterMode.Point;
             FlowMap.filterMode = FilterMode.Point;
             long px = (long)resolution * resolution;
-            MemoryBytes = px * (8 * 4 + 16 + 4 + 8);
+            MemoryBytes = px * (8 * 4 + 8 * 2 + 16 + 8 + 16 + 4 + 8);
             Clear();
         }
 
@@ -95,7 +109,7 @@ namespace Graffiti
         public void Clear()
         {
             var cb = new CommandBuffer { name = "Graffiti Clear" };
-            foreach (var rt in new[] { paintA, paintB, stateA, stateB })
+            foreach (var rt in new[] { paintA, paintB, stateA, stateB, mixA, mixB, Decision, Coats })
             {
                 cb.SetRenderTarget(rt);
                 cb.ClearRenderTarget(false, true, Color.clear);
@@ -329,7 +343,7 @@ namespace Graffiti
 
         public void Dispose()
         {
-            foreach (var rt in new[] { paintA, paintB, stateA, stateB, PosMap, NormalMap, FlowMap })
+            foreach (var rt in new[] { paintA, paintB, stateA, stateB, mixA, mixB, Decision, Coats, PosMap, NormalMap, FlowMap })
             {
                 if (rt == null) continue;
                 rt.Release();

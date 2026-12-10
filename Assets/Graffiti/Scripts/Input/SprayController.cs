@@ -32,6 +32,16 @@ namespace Graffiti
         [Tooltip("When set (calibration wizard, mouse display mapping), nothing is painted; artwork is untouched.")]
         public bool paintingSuspended;
 
+
+        [Header("PS Move Dropout Simulation")]
+        public bool simulatePSMoveDropout = false;
+
+        [Range(0.1f, 5f)]
+        public float dropoutInterval = 0.7f;
+
+        [Range(0.01f, 2f)]
+        public float dropoutDuration = 0.15f;
+
         readonly AerosolBrush brush = new AerosolBrush();
         readonly StrokeInterpolator interpolator = new StrokeInterpolator();
         readonly StrokeInterpolator.Sample[] samples = new StrokeInterpolator.Sample[96];
@@ -142,7 +152,22 @@ namespace Graffiti
                         hasAim = false;
                 }
             }
+
+            bool isPSMove = active != null &&
+                active.ProviderName.StartsWith("PS Move");
+
+            bool dropout = simulatePSMoveDropout &&
+                isPSMove &&
+                Mathf.Repeat(
+                    Time.unscaledTime,
+                    dropoutInterval + dropoutDuration
+                ) < dropoutDuration;
+
+            if (dropout)
+                hasAim = false;
+
             HasAim = hasAim;
+
             if (hasAim) LastHit = hit;
 
             float distance = 0f;

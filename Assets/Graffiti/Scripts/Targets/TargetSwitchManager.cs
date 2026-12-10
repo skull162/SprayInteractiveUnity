@@ -126,6 +126,7 @@ namespace Graffiti.Targets
                 sprayController.paintingSuspended = true;   // no deposition, particles stop, stroke ends
                 sprayController.RequireFreshTrigger();
             }
+            manager?.Engine?.DiscardQueuedStamps();          // nothing sprayed in the request frame lands after it
 
             Color rim = manager != null ? manager.CurrentColor : Color.magenta;
             if (transition != null) yield return transition.Cover(rim, next.displayName);

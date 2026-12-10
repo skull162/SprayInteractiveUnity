@@ -30,6 +30,10 @@ namespace Graffiti
         [Range(0f, 3f)] public float oversprayIntensity = 1f;
         [Tooltip("Overspray reach as a multiple of the brush radius.")]
         [Range(1f, 5f)] public float oversprayRadius = 2.4f;
+        [Tooltip("Overspray edge: 0 = tight mist, 1 = long gentle fade. The mist always fades to zero (no hard ring).")]
+        [Range(0f, 1f)] public float oversprayFalloff = 0.5f;
+        [Tooltip("0 = round, even mist. Higher = irregular edge and patchy clumps of speckles.")]
+        [Range(0f, 1f)] public float oversprayRandomness = 0.4f;
 
         [Header("Wet paint & drips")]
         [Range(0f, 3f)] public float wetness = 1f;

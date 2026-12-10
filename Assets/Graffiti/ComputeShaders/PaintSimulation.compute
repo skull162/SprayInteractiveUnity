@@ -10,13 +10,19 @@
 //   FlowMap   (ARGBHalf)  xy = gravity direction in texel space (length = slope), z = texel world size (m), w = UV island id
 //
 // StampKernel   : localized aerosol deposition (core + aerosol falloff + micro droplets + overspray), dispatched only over tiles touched by the brush.
-// SimulateKernel: full-texture ping-pong step for wet paint drying and gravity-driven drips.
+// SimulateKernel: full-texture ping-pong step for wet paint drying, gravity-driven drips and (V0.5) wet pigment mixing.
+// DecideKernel  : (V0.5) per-texel drip decision: where this texel's liquid goes this substep (one destination), so the
+//                 gather in SimulateKernel can accept flow from ANY neighbour -> wavy paths, lateral merging, mass conserved.
+//   Mix (ARGBHalf, ping-pong) rgb = target pigment the displayed colour relaxes towards over Mixing Duration,
+//                             a   = wet age in seconds (Wet Paint Lifetime bound)
 // MeltKernel    : clear transition. Semi-Lagrangian (gather) advection of the real paint + state down the baked
 //                 gravity flow map, with region / thickness dependent speed, viscous trails, droplet break-up and
 //                 drainage. Ping-pong (reads *In, writes *Out); runs only while the transition is active.
 
 #pragma kernel StampKernel
 #pragma kernel SimulateKernel
+#pragma kernel DecideKernel
+#pragma kernel RewetKernel
 #pragma kernel MeltKernel
 
 #include "../Shaders/GraffitiCommon.hlsl"
@@ -47,6 +53,14 @@ Texture2D<float4> _PaintIn;
 Texture2D<float4> _StateIn;
 RWTexture2D<float4> _PaintOut;
 RWTexture2D<float4> _StateOut;
+RWTexture2D<float4> _Mix;          // stamp kernel: current mix buffer
+Texture2D<float4> _MixIn;
+RWTexture2D<float4> _MixOut;
+RWTexture2D<float4> _DecisionOut;  // DecideKernel output
+Texture2D<float4> _Decision;       // SimulateKernel input
+RWTexture2D<float4> _Coats;        // stamp + simulate: x = completed coats, y = liquid volume of the current coat,
+                                   // z = seconds since this spot last received real paint (overspray specks don't count)
+Texture2D<float4> _CoatsIn;        // DecideKernel input (Layered drip mode)
 
 Texture2D<float4> _PosMap;
 Texture2D<float4> _NormalMap;
@@ -71,6 +85,14 @@ float _NoiseScale;
 float _Grain;
 float _DropletOpacity;
 float _OversprayRadius;
+float _OversprayFalloff;   // 0 = tight mist, 1 = long gentle fade
+float _OversprayRandom;    // 0 = round, even mist, 1 = irregular edge + patchy density
+
+// Overspray reach in brush radii: the mist fades to exactly zero here (no hard ring), and culling covers it.
+float OversprayReach()
+{
+    return _OversprayRadius * (1.0 + 0.4 * _OversprayRandom) * (1.0 + 0.5 * _OversprayFalloff);
+}
 float _VolumeGain;
 float _WetGain;
 float _MaxVolume;
@@ -85,6 +107,45 @@ float _Lifetime;
 float _EnableDrips;
 float _Variation;
 float _Gravity;
+
+// V0.5 wet paint interaction
+float _MixEnabled;       // 1 = time-dependent pigment mixing, 0 = legacy instant behaviour
+float _MixStrength;      // share of the underlying wet pigment in the final mixed colour
+float _MixDuration;      // seconds to (~95 %) reach the mixed colour
+float _WetLifetime;      // seconds: paint older than this is dry regardless of Drying Speed
+float _Diffusion;        // wet pigment diffusion between neighbouring wet texels
+float _MergeStrength;    // lateral attraction of neighbouring streams + pigment merging of colliding liquid
+float _DryResistance;    // how strongly (partially) dried paint resists mixing
+float _MaxLength;        // metres a drip may travel
+float _HeadSize;         // drip head volume multiplier (less residue left on the trail)
+float _Taper;            // trail thinning along the drip
+float _Waviness;         // lateral path variation
+float _Cohesion;         // stream holds together: smoother path, thinner trail
+
+// Drip mode: 0 = Classic (any texel over the threshold may start a drip), 1 = Layered (only stacked coats drip)
+float _DripMode;
+float _CoatsNeeded;      // coats on a spot before it may start a drip (Layered)
+float _CoatGap;          // seconds a spot must go without paint before the next paint counts as a new coat
+float _CoatMin;          // liquid volume a pass must leave for it to count as a coat
+float _LayerResistance;  // extra drip-threshold multiplier in Layered mode (harder to start a drip)
+
+// Paint-like pigment mixing: halfway between linear and multiplicative (subtractive) mixing.
+float3 PigmentMix(float3 a, float3 b, float t)
+{
+    float3 lin = lerp(a, b, t);
+    float3 sub = pow(max(a, 1e-3), 1.0 - t) * pow(max(b, 1e-3), t);
+    return lerp(lin, sub, 0.45);
+}
+
+// Effective wetness: Drying Speed reduces wetness continuously; Wet Paint Lifetime is a hard upper bound on age.
+// Normalised like the drip system: state wetness of ~0.4 already behaves fully liquid (drips use saturate(wet * 2.5)).
+float WetFactor(float wet, float age)
+{
+    float w = saturate(wet * 2.5);
+    if (_MixEnabled > 0.5)
+        w *= 1.0 - smoothstep(_WetLifetime * 0.8, _WetLifetime, age);
+    return w;
+}
 
 // ---------------------------------------------------------------------------------------------
 // Stamping
@@ -109,6 +170,8 @@ void StampKernel(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
     float4 paint = _Paint[px];
     float4 state = _State[px];
+    float4 mix = _Mix[px];
+    float4 coats = _Coats[px];
     bool touched = false;
 
     for (uint i = 0; i < _StampCount; i++)
@@ -116,7 +179,7 @@ void StampKernel(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         Stamp s = _Stamps[i];
         float3 d = pos.xyz - s.position;
         float reachScale = max(s.reachScale, 1.0);
-        float reach = s.radius * max(_OversprayRadius, 2.6 * s.spread) * reachScale;
+        float reach = s.radius * max(OversprayReach(), 2.6 * s.spread) * reachScale;
         if (dot(d, d) > reach * reach * 1.44)
             continue;
 
@@ -179,8 +242,21 @@ void StampKernel(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         dropA *= _DropletOpacity * facingGain;
 
         // --- Layer D: overspray mist (sparse per-texel speckles) --------------------------------
+        // Radius varies around the spot (surface-anchored noise + a little per stamp) -> irregular, non-circular edge.
         float ovR = _OversprayRadius;
-        float ov = exp(-(r * r) / (ovR * ovR) * 1.6);
+        float3 ovP = pos.xyz / max(s.radius * ovR, 1e-5);
+        float edgeN = GraffitiValueNoise(ovP * 1.7 + 5.3) * 0.7 + GraffitiValueNoise(ovP * 1.7 + s.seed * 0.0137) * 0.3;
+        float ovRj = ovR * lerp(1.0, 0.6 + 0.8 * edgeN, _OversprayRandom);
+        float rr = r / max(ovRj, 1e-4);
+        // Softness: gaussian core with a longer tail; then a smooth fade to exactly zero at the reach (no snap ring).
+        float ov = exp(-rr * rr * lerp(1.6, 0.7, _OversprayFalloff));
+        float ovReach = OversprayReach();
+        ov *= 1.0 - smoothstep(ovReach * lerp(0.55, 0.35, _OversprayFalloff), ovReach, r);
+        // Patchy density: clumps and gaps of mist instead of an even sprinkle.
+        // Rotated domain + fbm so clumps are organic blobs, not grid-aligned squares; gaps get thinner, never empty.
+        float3 cq = float3(ovP.x * 0.8 + ovP.y * 0.6, ovP.y * 0.8 - ovP.x * 0.6, ovP.z);
+        float clump = GraffitiFbm(cq * 3.2 + 11.1) * 0.75 + GraffitiValueNoise(cq * 9.0 + s.seed * 0.021) * 0.25;
+        ov *= lerp(1.0, 0.3 + 1.35 * smoothstep(0.3, 0.7, clump), _OversprayRandom);
         float pOv = 1.0 - exp(-s.overspray * s.amount * 1.6 * ov * facingGain);
         float ovRand = GraffitiHash01(px, seed ^ 0xA511E9B3u);
         float ovA = ovRand < pOv ? (0.2 + 0.45 * GraffitiHash01(px, seed + 0x51u)) : 0.0;
@@ -192,12 +268,47 @@ void StampKernel(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             continue;
 
         // "Over" compositing keeps the top colour dominant: overlapping colours stay vivid.
+        float oldA = paint.a;
+        float oldWet = WetFactor(state.g, mix.a);
         float newA = paint.a + alpha * (1.0 - paint.a);
         paint.rgb = (paint.rgb * paint.a * (1.0 - alpha) + s.color.rgb * alpha) / max(newA, 1e-4);
         paint.a = newA;
+        float wetDepositMix = (dep + dropA * 0.5 + ovA * 0.03) * s.wetness;
+        if (_MixEnabled > 0.5)
+        {
+            // Wet-on-wet, volume weighted: the TARGET pigment is the mix of the wet paint already here (its liquid
+            // volume, reduced as it dries and scaled by Mixing Strength) and the paint just added. The displayed colour
+            // shows the new paint first and relaxes to the target over Mixing Duration (SimulateKernel).
+            // Partially dried paint mixes less; dry paint is simply covered (Dry Paint Resistance).
+            float dV = wetDepositMix * _VolumeGain * s.color.a;
+            float underWet = lerp(1.0, oldWet, _DryResistance);
+            float vUnder = state.r * underWet * saturate(oldA) * _MixStrength * 2.0;
+            float3 under = oldA > 0.01 ? mix.rgb : s.color.rgb;
+            float tNew = dV / max(dV + vUnder, 1e-6);
+            mix.rgb = PigmentMix(under, s.color.rgb, tNew);
+            if (alpha > 0.05) mix.a = 0.0;       // fresh paint: wet age restarts
+        }
+        else
+        {
+            mix = float4(paint.rgb, alpha > 0.05 ? 0.0 : mix.a);
+        }
 
         float wetDeposit = (dep + dropA * 0.5 + ovA * 0.03) * s.wetness;
-        state.r = min(state.r + wetDeposit * _VolumeGain * s.color.a, _MaxVolume);
+        float addV = wetDeposit * _VolumeGain * s.color.a;
+        // Coat counting: paint arriving after the spot rested for Coat Gap seconds starts a new coat; the previous one
+        // counts only if it was thick enough (light overspray never counts as a coat).
+        if (addV > 1e-4)
+        {
+            bool realPaint = dep > 0.05;
+            if (realPaint && coats.z > _CoatGap)
+            {
+                if (coats.y >= _CoatMin) coats.x = min(coats.x + 1.0, 60.0);
+                coats.y = 0.0;
+            }
+            coats.y = min(coats.y + addV, 60.0);
+            if (realPaint) coats.z = 0.0;
+        }
+        state.r = min(state.r + addV, _MaxVolume);
         state.g = saturate(state.g + wetDeposit * _WetGain);
         if (dep > 0.05)
         {
@@ -210,8 +321,10 @@ void StampKernel(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
     if (touched)
     {
+        _Coats[px] = coats;
         _Paint[px] = paint;
         _State[px] = state;
+        _Mix[px] = mix;
     }
 }
 
@@ -232,41 +345,149 @@ bool Inside(int2 p)
     return p.x >= 0 && p.y >= 0 && p.x < (int)_Resolution && p.y < (int)_Resolution;
 }
 
-// Amount of paint volume texel p sends to p + step this substep.
-// Mass is conserved: paint only leaves when the target texel will gather it back.
-float OutFlow(int2 p, float4 st, float4 fl, float lane, float speedVar, out int2 step)
+int StepCode(int2 st)
 {
-    step = FlowStep(fl.xy);
+    // 0 = none, 1..8 = (dx, dy) in {-1,0,1}^2 \ (0,0)
+    if (all(st == 0)) return 0;
+    int c = (st.y + 1) * 3 + (st.x + 1);   // 0..8, 4 = centre
+    return c < 4 ? c + 1 : c;
+}
+
+int2 CodeStep(int c)
+{
+    if (c <= 0) return int2(0, 0);
+    int k = c <= 4 ? c - 1 : c;
+    return int2(k % 3 - 1, k / 3 - 1);
+}
+
+bool SameIslandCovered(int2 t, float island)
+{
+    return Inside(t) && _PosMap[t].w >= 0.25 && abs(_FlowMap[t].w - island) <= 0.5;
+}
+
+// Drip decision for texel p: how much liquid leaves and in which direction (single destination).
+float DecideFlow(int2 p, out int2 step)
+{
+    step = int2(0, 0);
+    float4 pos = _PosMap[p];
+    if (pos.w < 0.25 || _EnableDrips < 0.5)
+        return 0.0;
+    float4 st = _StateIn[p];
+    float4 fl = _FlowMap[p];
+    float age = _MixIn[p].a;
+    float wetF = WetFactor(st.g, age);
     float slope = length(fl.xy) * _Gravity;
     bool trail = st.a > 0.5;
-    if (_EnableDrips < 0.5 || slope < 0.12 || st.g <= 0.002 || st.b > _Lifetime || all(step == 0))
+    float speedVar = lerp(1.0 - _Variation, 1.0 + _Variation, saturate(pos.w * 2.0 - 1.0));
+    float lane = _NormalMap[p].w;
+    // Approximate distance travelled by this texel's drip (age x speed), bounded by Drip Max Length.
+    float travel = st.b * _DripSpeed * speedVar * saturate(slope) / (1.0 + _Viscosity);
+    if (slope < 0.12 || wetF <= 0.002 || st.b > _Lifetime || travel > _MaxLength)
         return 0.0;
     if (!trail && lane <= 0.0)
         return 0.0;              // drips only start inside drip lanes...
     lane = max(lane, 0.35);      // ...but a running drip keeps going past the lane edge
 
-    // Lane centres release earlier and carry further than lane edges -> tapered drip heads.
-    float thr = trail ? _Residue * lerp(1.7, 0.7, lane) : _DripThreshold * lerp(1.6, 0.85, lane);
+    // Trail residue: smaller with a bigger head (more volume stays in the moving head), thinner as the drip ages
+    // (taper), and slightly smaller with high cohesion (the stream pulls together).
+    float residue = _Residue * lerp(1.25, 0.75, _Cohesion) / max(_HeadSize, 0.3)
+                  * lerp(1.0, 1.0 - 0.7 * _Taper, saturate(st.b / max(_Lifetime, 0.1)));
+    float thr = trail ? residue * lerp(1.7, 0.7, lane) : _DripThreshold * lerp(1.6, 0.85, lane);
+    if (!trail && _DripMode > 0.5)
+    {
+        // Layered: a single coat never starts a drip, however long it is sprayed; stacked coats can. Running drips
+        // (trail) are unaffected, so a drip that started on stacked paint still runs over single-coat paint below.
+        float4 c = _CoatsIn[p];
+        float coatCount = c.x + saturate(c.y / max(_CoatMin, 1e-3));
+        if (coatCount < _CoatsNeeded - 0.01)
+            return 0.0;
+        thr *= _LayerResistance;
+    }
     float excess = st.r - thr;
     if (excess <= 0.0)
         return 0.0;
 
-    int2 t = p + step;
-    if (!Inside(t))
-        return 0.0;
-    if (_PosMap[t].w < 0.25)
-        return 0.0;
-    float4 tf = _FlowMap[t];
-    if (abs(tf.w - fl.w) > 0.5)          // never cross into another UV island
-        return 0.0;
-    if (any(t - FlowStep(tf.xy) != p))   // target gathers from p only
-        return 0.0;
+    float island = fl.w;
+    float2 g = fl.xy / max(length(fl.xy), 1e-4);
+    float2 perp = float2(-g.y, g.x);
+    float2 dir = g;
 
-    // Lane centres run faster than lane edges -> rounded / pointed drip heads instead of flat ends.
+    // Organic path: the bend is coherent across the stream width (low frequency across, moderate along the flow),
+    // so a whole stream shifts together instead of its texels converging into hair-thin lines.
+    float3 pw = pos.xyz * max(_WorldScale, 1e-5);
+    float alongM = dot(float2(p), g) * fl.z;             // metres along the flow
+    float acrossM = dot(float2(p), perp) * fl.z;         // metres across the flow
+    float wv = (GraffitiValueNoise(float3(alongM * 9.0, acrossM * 1.5, 3.1)) - 0.5) * 2.0;
+    dir += perp * wv * _Waviness * (1.0 - 0.6 * _Cohesion) * 1.4;
+
+    // Merging happens at stream scale: only an EDGE texel (empty neighbour on one side) facing a nearby wet stream
+    // across a narrow gap flows sideways into the gap, so neighbouring streams bridge and join. Interior texels never
+    // move sideways, so streams keep their width.
+    if (_MergeStrength > 0.0)
+    {
+        int2 sp = FlowStep(perp);
+        float attract = 0.0;
+        [unroll] for (int side = -1; side <= 1; side += 2)
+        {
+            int2 n1 = p + sp * side;
+            if (!SameIslandCovered(n1, island) || _StateIn[n1].r > residue * 0.5) continue;   // not an edge on this side
+            [unroll] for (int d = 2; d <= 6; d++)
+            {
+                int2 nd = p + sp * side * d;
+                if (!SameIslandCovered(nd, island)) break;
+                float4 sd = _StateIn[nd];
+                if (sd.g > 0.02 && sd.r > residue)
+                {
+                    attract += side * (1.0 - (d - 2) / 5.0) * saturate(sd.r / max(st.r, 1e-3));
+                    break;
+                }
+            }
+        }
+        dir += perp * clamp(attract, -1.5, 1.5) * _MergeStrength;
+    }
+
+    step = FlowStep(dir);
+    if (!SameIslandCovered(p + step, island))
+    {
+        step = FlowStep(g);                              // never leak across islands: fall back to straight down
+        if (!SameIslandCovered(p + step, island))
+        {
+            step = int2(0, 0);
+            return 0.0;
+        }
+    }
+
     float speed = _DripSpeed * speedVar * lerp(0.4, 1.25, lane) * saturate(slope) / (1.0 + _Viscosity);
+
+    // Rounded drip heads: the liquid at a stream's edges is held back by the dry surface, so edge texels run slower than
+    // the centre and the front rounds off. Width is measured over +-3 texels across the flow.
+    {
+        int2 sp = FlowStep(perp);
+        float wetN = 0.0;
+        [unroll] for (int d = 1; d <= 3; d++)
+        {
+            int2 a1 = p + sp * d, a2 = p - sp * d;
+            wetN += (SameIslandCovered(a1, island) && _StateIn[a1].r > residue * 0.5) ? 1.0 : 0.0;
+            wetN += (SameIslandCovered(a2, island) && _StateIn[a2].r > residue * 0.5) ? 1.0 : 0.0;
+        }
+        float inner = wetN / 6.0;                                       // 1 = stream centre, 0 = isolated edge
+        float round = lerp(0.35, 1.0, pow(inner, 0.6 * _HeadSize));
+        speed *= lerp(1.0, round, 0.5 + 0.5 * _Cohesion);
+    }
+
     float rate = saturate(speed / max(fl.z, 1e-5) * _Dt);
-    rate *= saturate(st.g * 2.5);        // drying paint slows down
+    rate *= wetF;                                        // drying paint slows down (wetF is already normalised)
     return excess * rate;
+}
+
+[numthreads(8, 8, 1)]
+void DecideKernel(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _Resolution || id.y >= _Resolution)
+        return;
+    int2 step;
+    float outV = DecideFlow(int2(id.xy), step);
+    _DecisionOut[id.xy] = float4(outV, StepCode(step), 0.0, 0.0);
 }
 
 [numthreads(8, 8, 1)]
@@ -278,66 +499,128 @@ void SimulateKernel(uint3 id : SV_DispatchThreadID)
     int2 x = int2(id.xy);
     float4 P = _PaintIn[x];
     float4 S = _StateIn[x];
+    float4 M = _MixIn[x];
     float4 posX = _PosMap[x];
     if (posX.w < 0.25)
     {
         _PaintOut[x] = P;
         _StateOut[x] = S;
+        _MixOut[x] = M;
         return;
     }
+    bool mixing = _MixEnabled > 0.5;
+    float island = _FlowMap[x].w;
+    float outX = _Decision[x].x;
 
-    float4 F = _FlowMap[x];
-    float laneX = _NormalMap[x].w;
-    float speedX = lerp(1.0 - _Variation, 1.0 + _Variation, saturate(posX.w * 2.0 - 1.0));
-
-    int2 stepX;
-    float outX = OutFlow(x, S, F, laneX, speedX, stepX);
-
-    float inV = 0.0;
-    float4 inP = 0.0;
-    float inAge = 0.0;
-    float inW = 0.0;
-    int2 u = x - stepX;
-    if (any(stepX != 0) && Inside(u))
+    // Gather from every neighbour whose single chosen destination is x (mass conserving).
+    float inV = 0.0, inA = 0.0, inAge = 1e9, inW = 0.0, inDrip = 0.0;
+    float3 inP = 0.0, inT = 0.0;
+    [unroll] for (int k = 0; k < 9; k++)
     {
+        int2 o = int2(k % 3 - 1, k / 3 - 1);
+        if (all(o == 0)) continue;
+        int2 u = x + o;
+        if (!Inside(u)) continue;
+        float4 D = _Decision[u];
+        if (D.x <= 0.0) continue;
+        if (any(u + CodeStep((int)round(D.y)) != x)) continue;
+        float4 Pu = _PaintIn[u];
         float4 Su = _StateIn[u];
-        float4 posU = _PosMap[u];
-        if (posU.w >= 0.25 && Su.g > 0.002)
-        {
-            float4 Fu = _FlowMap[u];
-            float laneU = _NormalMap[u].w;
-            float speedU = lerp(1.0 - _Variation, 1.0 + _Variation, saturate(posU.w * 2.0 - 1.0));
-            int2 stepU;
-            float outU = OutFlow(u, Su, Fu, laneU, speedU, stepU);
-            if (outU > 0.0 && all(u + stepU == x))
-            {
-                inV = outU;
-                inP = _PaintIn[u];
-                inAge = Su.b;
-                inW = Su.g;
-            }
-        }
+        float4 Mu = _MixIn[u];
+        inV += D.x;
+        inP += Pu.rgb * D.x;
+        inT += Mu.rgb * D.x;
+        inA = max(inA, Pu.a);
+        inAge = min(inAge, Mu.a);
+        inW = max(inW, Su.g);
+        inDrip = max(inDrip, Su.b);
     }
 
     float keep = max(S.r - outX, 0.0);
     float V = keep + inV;
+    float3 T = mixing ? M.rgb : P.rgb;
+    float age = M.a;
 
     if (inV > 0.0)
     {
+        inP /= inV;
+        inT /= inV;
         float existing = keep * P.a;
-        float w = P.a < 0.02 ? 1.0 : inV / max(inV + existing, 1e-4);
-        P.rgb = lerp(P.rgb, inP.rgb, w);
-        P.a = max(P.a, saturate(V / max(_Residue * 0.9, 1e-3)) * inP.a);
+        if (P.a < 0.02 || existing <= 1e-5)
+        {
+            P.rgb = inP;
+            T = mixing ? inT : inP;
+        }
+        else
+        {
+            float w = inV / max(inV + existing, 1e-4);
+            P.rgb = lerp(P.rgb, inP, w);                 // the arriving liquid flows over: display shifts first
+            if (mixing)
+            {
+                // Combined pigment of colliding liquids: volume-weighted, reduced where the existing paint has dried.
+                float existWet = lerp(1.0, WetFactor(S.g, age), _DryResistance);
+                float existW = existing * existWet;
+                float wm = inV / max(inV + existW, 1e-4);
+                // Mixing Strength pulls the share towards an even blend, but only as far as the existing paint is wet:
+                // wet-on-wet blends, wet-on-dry covers.
+                wm = lerp(wm, 0.5, _MixStrength * existWet * step(0.02, existW));
+                float3 merged = PigmentMix(T, inT, wm);
+                float3 displaced = lerp(T, inT, saturate(w * 1.6));
+                T = lerp(displaced, merged, _MergeStrength);
+            }
+            else T = P.rgb;
+        }
+        P.a = max(P.a, saturate(V / max(_Residue * 0.9, 1e-3)) * inA);
         S.g = max(S.g, inW);
-        S.b = max(S.b, inAge + _Dt);
+        S.b = max(S.b, inDrip + _Dt);
         S.a = 1.0;
+        age = min(age, inAge);
+    }
+    S.r = V;
+
+    if (mixing && P.a > 0.01)
+    {
+        float wetX = WetFactor(S.g, age);
+        // Wetness-dependent pigment diffusion between neighbouring wet texels (same island only).
+        if (_Diffusion > 0.0 && wetX > 0.01)
+        {
+            float3 acc = 0.0;
+            float wsum = 0.0;
+            [unroll] for (int j = 0; j < 4; j++)
+            {
+                int2 n = x + (j == 0 ? int2(1, 0) : j == 1 ? int2(-1, 0) : j == 2 ? int2(0, 1) : int2(0, -1));
+                if (!SameIslandCovered(n, island)) continue;
+                float4 Pn = _PaintIn[n];
+                if (Pn.a < 0.05) continue;
+                float4 Mn = _MixIn[n];
+                float wn = WetFactor(_StateIn[n].g, Mn.a) * Pn.a;
+                acc += Mn.rgb * wn;
+                wsum += wn;
+            }
+            if (wsum > 1e-4)
+                T = lerp(T, acc / wsum, saturate(_Diffusion * wetX * min(wsum, 1.0) * (1.0 - exp(-_Dt * 1.5))));
+        }
+        // Time-dependent mixing: the displayed pigment relaxes towards the mixed target (time constant = duration / 3).
+        float kmix = 1.0 - exp(-_Dt * 3.0 / max(_MixDuration, 0.05));
+        P.rgb = lerp(P.rgb, T, kmix * wetX);
+    }
+    else if (!mixing)
+    {
+        T = P.rgb;
     }
 
-    S.r = V;
     S.g = max(S.g - _DryRate * _Dt, 0.0);
+    age += _Dt;
+    if (mixing && age > _WetLifetime)
+        S.g = 0.0;                                       // Wet Paint Lifetime: hard upper bound
 
     _PaintOut[x] = P;
     _StateOut[x] = S;
+    _MixOut[x] = float4(T, min(age, 1e4));
+
+    float4 coat = _Coats[x];                             // coat clock (Layered drip mode)
+    coat.z = min(coat.z + _Dt, 100.0);
+    _Coats[x] = coat;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -493,3 +776,34 @@ void MeltKernel(uint3 id : SV_DispatchThreadID)
     _PaintOut[x] = outP;
     _StateOut[x] = float4(outP.a > 0.0 ? V : 0.0, wet, 0.0, 0.0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Live preview (V0.5): re-liquefy EXISTING paint so edited liquid settings act on it immediately.
+// Pigment, coverage and volume are untouched (artwork preserved); only wetness, the drip clock and the wet age are
+// refreshed, so the simulation runs the paint again under the new parameters.
+// ---------------------------------------------------------------------------------------------
+
+float _RewetLevel;
+
+[numthreads(8, 8, 1)]
+void RewetKernel(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _Resolution || id.y >= _Resolution)
+        return;
+    int2 x = int2(id.xy);
+    if (_PosMap[x].w < 0.25)
+        return;
+    float4 P = _Paint[x];
+    if (P.a < 0.02)
+        return;
+    float4 S = _State[x];
+    float4 M = _Mix[x];
+    S.g = max(S.g, _RewetLevel);
+    S.b = 0.0;                                   // drip clock restarts: new drip lifetime / max length apply fully
+    M.a = 0.0;                                   // wet age restarts: new wet paint lifetime applies
+    if (_MixEnabled < 0.5)
+        M.rgb = P.rgb;                           // legacy mode: no pending mix target
+    _State[x] = S;
+    _Mix[x] = M;
+}
+

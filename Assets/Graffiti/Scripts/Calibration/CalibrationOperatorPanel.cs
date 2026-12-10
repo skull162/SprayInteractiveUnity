@@ -25,6 +25,8 @@ namespace Graffiti.Calibration
         public GraffitiManager manager;
         [Tooltip("Multi-target scenes: target switching (optional).")]
         public Graffiti.Targets.TargetSwitchManager targetSwitcher;
+        [Tooltip("NDI output to Resolume (optional).")]
+        public Graffiti.Output.NdiOutput ndiOutput;
         public Key toggleKey = Key.F7;
         public Key presentationKey = Key.F8;
         public Vector2 anchor = new Vector2(1, 1);
@@ -311,6 +313,21 @@ namespace Graffiti.Calibration
             kit.Button(a, "EDIT OUTPUT AREA (mouse)", () => display.SetEditingViewport(!display.EditingViewport), 10);
             kit.Button(a, "RESET AREA", () => display.ResetViewport(), 10, 0.6f);
             kit.Toggle(g, "Preserve canvas aspect ratio", () => display.preserveAspect, v => { display.preserveAspect = v; display.Apply(); });
+
+            var ndi = ndiOutput != null ? ndiOutput : FindAnyObjectByType<Graffiti.Output.NdiOutput>();
+            if (ndi != null)
+            {
+                ndiOutput = ndi;
+                kit.Label(g, "RESOLUME OUTPUT (NDI)", 11, FontStyle.Bold, GraffitiUIKit.AccentColor, 16);
+                kit.Toggle(g, "Send to Resolume (NDI)", () => ndi.IsSending, v => { if (!kit.Refreshing) ndi.SetSending(v); });
+                var nm = kit.Row(g, 24);
+                kit.Button(nm, "CLEAN CANVAS (no UI)", () => ndi.mode = Graffiti.Output.NdiSourceMode.CleanCanvas, 10);
+                kit.Button(nm, "GAME VIEW (with UI)", () => ndi.mode = Graffiti.Output.NdiSourceMode.GameView, 10);
+                kit.Slider(g, "NDI width", 640, 3840, () => ndi.resolution.x, v => { if (!kit.Refreshing) ndi.resolution = new Vector2Int(Mathf.RoundToInt(v / 16f) * 16, ndi.resolution.y); }, "F0", " px");
+                kit.Slider(g, "NDI height", 360, 2160, () => ndi.resolution.y, v => { if (!kit.Refreshing) ndi.resolution = new Vector2Int(ndi.resolution.x, Mathf.RoundToInt(v / 8f) * 8); }, "F0", " px");
+                kit.Slider(g, "NDI max fps", 15, 120, () => ndi.maxFps, v => ndi.maxFps = Mathf.RoundToInt(v), "F0");
+                kit.Toggle(g, "Flip vertically (only if Resolume shows it upside down)", () => ndi.flipVertical, v => ndi.flipVertical = v);
+            }
         }
 
         void BuildView(Transform g)
@@ -536,6 +553,8 @@ namespace Graffiti.Calibration
                 sb.Append($"Residual: RMS {calibration.LastResult.rmsResidualMm:F1} mm, max {calibration.LastResult.maxResidualMm:F1} mm (no validation yet)\n");
             else sb.Append("Errors: not measured\n");
             if (coverage != null) sb.Append("Coverage ").Append(coverage.Summary()).Append('\n');
+            if (ndiOutput != null)
+                sb.Append("NDI → Resolume: ").Append(ndiOutput.IsSending ? $"<b>{ndiOutput.FullSourceName}</b> [{ndiOutput.mode}] {ndiOutput.Status}" : ndiOutput.Status).Append('\n');
             if (profiles != null && !string.IsNullOrEmpty(profiles.LastMessage)) sb.Append("<color=#a0a0a8>").Append(profiles.LastMessage).Append("</color>");
             foreach (var w in profiles != null ? profiles.LastWarnings : new System.Collections.Generic.List<string>())
                 sb.Append("\n<color=#ffbf1a>⚠ ").Append(w).Append("</color>");

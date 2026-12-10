@@ -1,0 +1,12 @@
+[Graffiti] Target switching validation — 2026-12-09 15:06:34
+  OK    Target_Train.prefab: Train Body (paintable) paintable (9215 vertices, UVs ok)
+  OK    Target_Plane.prefab: Fuselage (paintable) paintable (10293 vertices, UVs ok)
+  OK    Wall, Train and Plane targets present
+  OK    TargetSwitchManager wired (start Wall)
+  OK    ink-curtain transition 1.28 s
+  OK    target selection UI wired
+  OK    no missing scripts
+  OK    earlier scene preserved: Graffiti_V04.unity
+  OK    earlier scene preserved: Graffiti_V03.unity
+  OK    earlier scene preserved: Graffiti_3D_V03.unity
+Result: 0 error(s), 0 warning(s)
